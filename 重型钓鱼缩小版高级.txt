@@ -12090,7 +12090,7 @@ function ProfilesAndMisc.Init(ctx)
 		setAuthorPhotoVisible(false)
 	end)
 
-	UI.CreateButtonRow(credCard, "作者的私房照", "点击显示 MainGui.ImageLabel 5 秒钟", "查看", function()
+	UI.CreateButtonRow(credCard, "作者的私房照", "作者私房照", "查看", function()
 		local lp = ctx.Services and ctx.Services.GetLocalPlayer() or game:GetService("Players").LocalPlayer
 		local pg = lp and lp:FindFirstChild("PlayerGui")
 		local mg = pg and pg:FindFirstChild("MainGui")
