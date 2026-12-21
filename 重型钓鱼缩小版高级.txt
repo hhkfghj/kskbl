@@ -882,12 +882,16 @@ local DEFAULTS = {
 	},
 	MaterialFarming = false,
 
+	AutoAllBossGames = false,
+	BossTestSelection = "怒目金刚",
+	TeleportPlayerTarget = "随机玩家",
 	OctoAutoMinigame = false,
-	RhythmAccuracy = 100,
 	RhythmHumanizer = false,
 	AutoFarmBoss = false,
 	AutoFarmSecretBoss = false,
 	AutoEnzoMinigame = false,
+	AutoWhiteTigerParkour = false,
+	AutoWrathfulVajra = false,
 	BossDifficulty = "简单",
 	SelectedBoss = "Enzo",
 	RodSkinBeauty = false,
@@ -913,6 +917,7 @@ local DEFAULTS = {
 	BuyBaitThreshold = 10,
 	BuyBaitDelay = 1.0,
 	AutoGiveFishToDumbGuy = false,
+	GiveFishNPC = "姜儿",
 	GiveFishDelay = 0.06,
 	GiveFishInterval = 1.2,
 	GiveFishMinCount = 100,
@@ -941,6 +946,7 @@ local DEFAULTS = {
 	HideGameUI = false,
 
 	AntiAFK = true,
+	AdminPatrolAlert = true,
 	MemoryLog = false,
 	AutoRejoin = false,
 	AutoExecuteOnJoin = false,
@@ -1308,6 +1314,7 @@ local CLEANED_GENV_KEYS = {
 	"HW_DISPLAY_BASE",
 	"HW_BAR_PHOTO_DISPLAY",
 	"HW_EnzoTest",
+	"HW_AdminPatrol",
 }
 
 function Janitor.new()
@@ -2481,8 +2488,22 @@ local function createDraggable(target, dragArea, janitor)
 		startInput = nil,
 		startPos = nil,
 		inputType = nil,
+		endConn = nil,
 		MOVE_THRESHOLD = 4,
 	}
+
+	local function disconnectEndConn()
+		if state.endConn then
+			pcall(function()
+				state.endConn:Disconnect()
+			end)
+			state.endConn = nil
+		end
+	end
+
+	if janitor then
+		janitor:AddCleanup(disconnectEndConn)
+	end
 
 	trackConn(
 		janitor,
@@ -2490,24 +2511,23 @@ local function createDraggable(target, dragArea, janitor)
 			if input.UserInputType == Enum.UserInputType.MouseButton1
 				or input.UserInputType == Enum.UserInputType.Touch
 			then
+				disconnectEndConn()
 				state.dragging = true
 				state.moved = false
 				state.startInput = input.Position
 				state.startPos = target.Position
 				state.inputType = input.UserInputType
-				trackConn(
-					janitor,
-					input.Changed:Connect(function()
-						if input.UserInputState == Enum.UserInputState.End
-							or input.UserInputState == Enum.UserInputState.Cancel
-						then
-							if state.inputType == input.UserInputType then
-								state.dragging = false
-								state.inputType = nil
-							end
+				state.endConn = input.Changed:Connect(function()
+					if input.UserInputState == Enum.UserInputState.End
+						or input.UserInputState == Enum.UserInputState.Cancel
+					then
+						if state.inputType == input.UserInputType then
+							state.dragging = false
+							state.inputType = nil
 						end
-					end)
-				)
+						disconnectEndConn()
+					end
+				end)
 			end
 		end)
 	)
@@ -2561,10 +2581,27 @@ local function buildNotificationSystem(screenGui, tweenSvc, isRunningFn)
 	notifLayout.Padding = UDim.new(0, 6)
 	notifLayout.Parent = notifContainer
 
+	local MAX_NOTIF_CARDS = 6
+	local activeCards = {}
+
 	local function showNotification(title, text, notifType, duration)
 		if not isRunningFn() then
 			return
 		end
+		for i = #activeCards, 1, -1 do
+			if not activeCards[i] or not activeCards[i].Parent then
+				table.remove(activeCards, i)
+			end
+		end
+		while #activeCards >= MAX_NOTIF_CARDS do
+			local oldest = table.remove(activeCards, 1)
+			if oldest and oldest.Parent then
+				pcall(function()
+					oldest:Destroy()
+				end)
+			end
+		end
+
 		local dur = duration or 3.5
 		local accentColor = Colors.PurpleAccent
 		if notifType == "SUCCESS" then
@@ -2582,6 +2619,7 @@ local function buildNotificationSystem(screenGui, tweenSvc, isRunningFn)
 		card.BorderSizePixel = 0
 		card.ClipsDescendants = true
 		card.Parent = notifContainer
+		activeCards[#activeCards + 1] = card
 
 		makeStroke(card, accentColor, 1)
 		makeCorner(card, 5)
@@ -4364,6 +4402,7 @@ function BarSkinFeature.Init(ctx)
 	local cachedBarFrame = nil
 	local cachedBar = nil
 	local mutedBar = nil
+	local lastBarScanAt = 0
 	local barChildConn = nil
 	local renderConn = nil
 	local watcherThread = nil
@@ -4694,7 +4733,11 @@ function BarSkinFeature.Init(ctx)
 		end
 
 		if not (cachedBar and cachedBar.Parent and cachedBarFrame and cachedBarFrame.Parent) then
-			cachedBarFrame, cachedBar = findBarInFishing(fishing)
+			local nowScan = os.clock()
+			if (nowScan - lastBarScanAt) >= 2.0 then
+				lastBarScanAt = nowScan
+				cachedBarFrame, cachedBar = findBarInFishing(fishing)
+			end
 		end
 		if not (cachedBarFrame and cachedBar) then
 			if photoImg then
@@ -4931,10 +4974,10 @@ function BarSkinFeature.Init(ctx)
 		emptyText.TextWrapped = true
 		emptyText.RichText = false
 		if isAndroid then
-			emptyText.Text = "/storage/emulated/0/Delta/Workspace/CK HUB/重型钓鱼/美化固定条/ 把照片放到这个路径（或上方输入 rbxassetid://）"
+			emptyText.Text = "/storage/emulated/0/Delta/Workspace/CK HUB/重型钓鱼/美化固定条/ 把照片放到这个路径"
 		else
 			emptyText.Text = string.format(
-				"PC/Xeno 端可将图片放入工作区 %s/BarSkins/ 文件夹，或在上方输入 rbxassetid://...",
+				"PC/Xeno 端可将图片放入工作区 %s/BarSkins/ 文件夹",
 				Compat.ResolveBaseDir()
 			)
 		end
@@ -5094,7 +5137,10 @@ function BarSkinFeature.Init(ctx)
 						break
 					end
 					pcall(function()
-						if not gallery.Parent then
+						if not gallery.Parent or page.Visible ~= true then
+							return
+						end
+						if UI and UI.MainFrame and UI.MainFrame.Visible == false then
 							return
 						end
 						local sig = signature()
@@ -5114,7 +5160,19 @@ function BarSkinFeature.Init(ctx)
 
 	BarSkin.Scan()
 	if runSvc then
-		renderConn = Janitor:AddConnection(runSvc.RenderStepped:Connect(function()
+		local overlayAcc = 0
+		renderConn = Janitor:AddConnection(runSvc.RenderStepped:Connect(function(dt)
+			if not BarSkin.Enabled or #BarSkin.Photos == 0 then
+				if photoImg or next(hidden) ~= nil then
+					pcall(updateBarOverlay)
+				end
+				return
+			end
+			overlayAcc = overlayAcc + (type(dt) == "number" and dt or 0.016)
+			if overlayAcc < 0.1 then
+				return
+			end
+			overlayAcc = 0
 			pcall(updateBarOverlay)
 		end))
 	end
@@ -5223,6 +5281,1357 @@ local function looksLikeTrap(note: any): boolean
 	return false
 end
 
+local SIM_TRAP_COLOR = Color3.fromRGB(255, 40, 40)
+local SIM_HIT_COLOR = Color3.fromRGB(85, 255, 140)
+local SIM_MISS_COLOR = Color3.fromRGB(255, 60, 60)
+local SIM_WHITE_COLOR = Color3.fromRGB(255, 255, 255)
+local SIM_LANES = {
+	{ lane = "A", name = "ProgressionA", keyCode = Enum.KeyCode.A },
+	{ lane = "S", name = "ProgressionS", keyCode = Enum.KeyCode.S },
+	{ lane = "D", name = "ProgressionD", keyCode = Enum.KeyCode.D },
+}
+
+local function simPaintColor(inst: any, col: any)
+	if not inst then
+		return
+	end
+	pcall(function()
+		inst.BackgroundColor3 = col
+	end)
+	pcall(function()
+		inst.ImageColor3 = col
+	end)
+	local okDesc, descs = pcall(function()
+		return inst:GetDescendants()
+	end)
+	if okDesc and type(descs) == "table" then
+		for _, d in ipairs(descs) do
+			pcall(function()
+				d.BackgroundColor3 = col
+			end)
+			pcall(function()
+				d.ImageColor3 = col
+			end)
+			if d:IsA("UIGradient") then
+				pcall(function()
+					d.Color = ColorSequence.new(col)
+				end)
+			end
+		end
+	end
+end
+
+local function createBossSimStage(deps: any)
+	local Services = deps.Services
+	local TweenService = deps.TweenService
+	local RunService = deps.RunService
+
+	local stage: { [string]: any } = {
+		glowToken = 0,
+		glowTween = nil,
+		glowRef = nil,
+		glowOrig = nil,
+		shakeConn = nil,
+		shakeActive = false,
+		hudSnap = nil,
+		hudRefs = nil,
+	}
+
+	local function restoreGlow()
+		stage.glowToken = stage.glowToken + 1
+		if stage.glowTween then
+			pcall(function()
+				stage.glowTween:Cancel()
+			end)
+			stage.glowTween = nil
+		end
+		local glow = stage.glowRef
+		local orig = stage.glowOrig
+		if glow and glow.Parent and orig then
+			pcall(function()
+				glow.Visible = orig.vis
+				glow.ImageTransparency = orig.tr
+				glow.ImageColor3 = orig.col
+			end)
+		end
+		stage.glowRef = nil
+		stage.glowOrig = nil
+	end
+
+	local function flashGlow(color: any, duration: number)
+		local pg = Services.GetPlayerGui()
+		local impact = pg and pg:FindFirstChild("Impact")
+		local glow = impact and impact:FindFirstChild("Glow")
+		if not (glow and glow:IsA("ImageLabel")) then
+			return
+		end
+		if stage.glowRef ~= glow then
+			stage.glowRef = glow
+			local okProps, vis, tr, col = pcall(function()
+				return glow.Visible, glow.ImageTransparency, glow.ImageColor3
+			end)
+			if okProps then
+				stage.glowOrig = { vis = vis, tr = tr, col = col }
+			end
+		end
+		if stage.glowTween then
+			pcall(function()
+				stage.glowTween:Cancel()
+			end)
+			stage.glowTween = nil
+		end
+		stage.glowToken = stage.glowToken + 1
+		local myToken = stage.glowToken
+		pcall(function()
+			glow.ImageColor3 = color
+			glow.ImageTransparency = 0.15
+			glow.Visible = true
+		end)
+		if TweenService then
+			local okTw, tw = pcall(function()
+				return TweenService:Create(glow, TweenInfo.new(duration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+					ImageTransparency = 1,
+				})
+			end)
+			if okTw and tw then
+				stage.glowTween = tw
+				tw.Completed:Once(function()
+					if stage.glowToken == myToken then
+						stage.glowTween = nil
+						pcall(function()
+							glow.Visible = false
+							glow.ImageColor3 = SIM_WHITE_COLOR
+							glow.ImageTransparency = 1
+						end)
+					end
+				end)
+				tw:Play()
+				return
+			end
+		end
+		task.delay(duration, function()
+			if stage.glowToken == myToken then
+				pcall(function()
+					glow.Visible = false
+					glow.ImageColor3 = SIM_WHITE_COLOR
+					glow.ImageTransparency = 1
+				end)
+			end
+		end)
+	end
+
+	local function stopShake()
+		if stage.shakeConn then
+			pcall(function()
+				stage.shakeConn:Disconnect()
+			end)
+			stage.shakeConn = nil
+		end
+		stage.shakeActive = false
+		local refs = stage.hudRefs
+		local snap = stage.hudSnap
+		if refs and refs.fishing and refs.fishing.Parent and snap and snap.fishingPos then
+			pcall(function()
+				refs.fishing.Position = snap.fishingPos
+			end)
+		end
+	end
+
+	local function shakeFishing(fishingRef: any, intensity: number?, dur: number?)
+		if not (fishingRef and fishingRef.Parent and RunService) then
+			return
+		end
+		if stage.shakeActive then
+			return
+		end
+		local basePos = (stage.hudSnap and stage.hudSnap.fishingPos) or fishingRef.Position
+		stage.shakeActive = true
+		local t0 = os.clock()
+		local totalDur = dur or 0.15
+		local amp = intensity or 0.005
+		stage.shakeConn = RunService.RenderStepped:Connect(function()
+			local el = os.clock() - t0
+			if el >= totalDur or not fishingRef.Parent then
+				stopShake()
+				return
+			end
+			local k = amp * (1 - el / totalDur)
+			pcall(function()
+				fishingRef.Position = UDim2.new(
+					basePos.X.Scale + (math.random() - 0.5) * 2 * k,
+					basePos.X.Offset,
+					basePos.Y.Scale + (math.random() - 0.5) * 2 * k,
+					basePos.Y.Offset
+				)
+			end)
+		end)
+	end
+
+	local function beginHud(opts: any)
+		local fishing = opts.fishing
+		if not fishing then
+			return
+		end
+		local prog = fishing:FindFirstChild("ProgressionBar")
+		local progBar = prog and prog:FindFirstChild("Bar")
+		local progHp = prog and prog:FindFirstChild("HP")
+		local progName = prog and prog:FindFirstChild("FishName")
+		local hpPlayer = fishing:FindFirstChild("HPPlayer")
+		local hpPlayerBar = hpPlayer and hpPlayer:FindFirstChild("ProgressionBar")
+		local timeLbl = fishing:FindFirstChild("Time")
+		local skillBtn = fishing:FindFirstChild("SkillButton")
+		local skillFrame = skillBtn and skillBtn:FindFirstChild("Frame")
+
+		local snap: { [string]: any } = {
+			fishingVis = fishing.Visible,
+			fishingPos = fishing.Position,
+			childVis = {},
+			skillLocks = {},
+		}
+		for _, c in ipairs(fishing:GetChildren()) do
+			if c:IsA("GuiObject") then
+				snap.childVis[c] = c.Visible
+			end
+		end
+		if progBar and progBar:IsA("GuiObject") then
+			snap.progBarSize = progBar.Size
+		end
+		if progHp and progHp:IsA("TextLabel") then
+			snap.progHpText = progHp.Text
+		end
+		if progName and progName:IsA("TextLabel") then
+			snap.progNameText = progName.Text
+		end
+		if hpPlayerBar and hpPlayerBar:IsA("GuiObject") then
+			snap.hpPlayerBarSize = hpPlayerBar.Size
+		end
+		if timeLbl and timeLbl:IsA("TextLabel") then
+			snap.timeText = timeLbl.Text
+		end
+		if skillFrame then
+			for _, btn in ipairs(skillFrame:GetChildren()) do
+				if btn:IsA("GuiObject") then
+					local lk = btn:FindFirstChild("Lock")
+					if lk and lk:IsA("GuiObject") then
+						snap.skillLocks[lk] = lk.Visible
+						pcall(function()
+							lk.Visible = true
+						end)
+					end
+				end
+			end
+		end
+
+		stage.hudSnap = snap
+		stage.hudRefs = {
+			fishing = fishing,
+			prog = prog,
+			progBar = progBar,
+			progHp = progHp,
+			progName = progName,
+			hpPlayer = hpPlayer,
+			hpPlayerBar = hpPlayerBar,
+			timeLbl = timeLbl,
+			skillBtn = skillBtn,
+		}
+
+		local keep = {}
+		if opts.modeNode then
+			keep[opts.modeNode] = true
+		end
+		if prog then
+			keep[prog] = true
+		end
+		if hpPlayer then
+			keep[hpPlayer] = true
+		end
+		if timeLbl then
+			keep[timeLbl] = true
+		end
+		if skillBtn and opts.showSkillLocks then
+			keep[skillBtn] = true
+		end
+		for c in pairs(snap.childVis) do
+			pcall(function()
+				c.Visible = (keep[c] == true)
+			end)
+		end
+		fishing.Visible = true
+	end
+
+	local function updateHud(bossName: string, bossHp: number, bossMax: number, playerHp: number, playerMax: number, timeLeft: number)
+		local refs = stage.hudRefs
+		if not refs then
+			return
+		end
+		local bRatio = math.clamp(bossMax > 0 and (bossHp / bossMax) or 0, 0, 1)
+		local pRatio = math.clamp(playerMax > 0 and (playerHp / playerMax) or 0, 0, 1)
+		if refs.progName and refs.progName.Parent then
+			pcall(function()
+				refs.progName.Text = bossName
+			end)
+		end
+		if refs.progHp and refs.progHp.Parent then
+			pcall(function()
+				refs.progHp.Text = string.format("%d / %d", math.max(0, math.floor(bossHp + 0.5)), math.floor(bossMax + 0.5))
+			end)
+		end
+		if refs.progBar and refs.progBar.Parent then
+			local baseY = (stage.hudSnap and stage.hudSnap.progBarSize and stage.hudSnap.progBarSize.Y) or UDim.new(0.581, 0)
+			local targetSize = UDim2.new(bRatio, 0, baseY.Scale, baseY.Offset)
+			pcall(function()
+				if TweenService then
+					TweenService:Create(refs.progBar, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+						Size = targetSize,
+					}):Play()
+				else
+					refs.progBar.Size = targetSize
+				end
+			end)
+		end
+		if refs.hpPlayerBar and refs.hpPlayerBar.Parent then
+			local baseY = (stage.hudSnap and stage.hudSnap.hpPlayerBarSize and stage.hudSnap.hpPlayerBarSize.Y) or UDim.new(1, 0)
+			local targetSize = UDim2.new(pRatio, 0, baseY.Scale, baseY.Offset)
+			pcall(function()
+				if TweenService then
+					TweenService:Create(refs.hpPlayerBar, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+						Size = targetSize,
+					}):Play()
+				else
+					refs.hpPlayerBar.Size = targetSize
+				end
+			end)
+		end
+		if refs.timeLbl and refs.timeLbl.Parent then
+			local sec = math.max(0, math.ceil(timeLeft))
+			pcall(function()
+				refs.timeLbl.Text = string.format("%ds", sec)
+			end)
+		end
+	end
+
+	local function endHud()
+		stopShake()
+		local refs = stage.hudRefs
+		local snap = stage.hudSnap
+		if refs and snap then
+			for lk, vis in pairs(snap.skillLocks) do
+				pcall(function()
+					if lk and lk.Parent then
+						lk.Visible = vis
+					end
+				end)
+			end
+			if refs.progBar and refs.progBar.Parent and snap.progBarSize then
+				pcall(function()
+					refs.progBar.Size = snap.progBarSize
+				end)
+			end
+			if refs.progHp and refs.progHp.Parent and snap.progHpText ~= nil then
+				pcall(function()
+					refs.progHp.Text = snap.progHpText
+				end)
+			end
+			if refs.progName and refs.progName.Parent and snap.progNameText ~= nil then
+				pcall(function()
+					refs.progName.Text = snap.progNameText
+				end)
+			end
+			if refs.hpPlayerBar and refs.hpPlayerBar.Parent and snap.hpPlayerBarSize then
+				pcall(function()
+					refs.hpPlayerBar.Size = snap.hpPlayerBarSize
+				end)
+			end
+			if refs.timeLbl and refs.timeLbl.Parent and snap.timeText ~= nil then
+				pcall(function()
+					refs.timeLbl.Text = snap.timeText
+				end)
+			end
+			for c, vis in pairs(snap.childVis) do
+				pcall(function()
+					if c and c.Parent then
+						c.Visible = vis
+					end
+				end)
+			end
+			if refs.fishing and refs.fishing.Parent then
+				pcall(function()
+					refs.fishing.Position = snap.fishingPos
+					refs.fishing.Visible = snap.fishingVis
+				end)
+			end
+		end
+		stage.hudSnap = nil
+		stage.hudRefs = nil
+	end
+
+	local function cleanupAll()
+		restoreGlow()
+		endHud()
+	end
+
+	return {
+		FlashGlow = flashGlow,
+		Shake = shakeFishing,
+		BeginHud = beginHud,
+		UpdateHud = updateHud,
+		EndHud = endHud,
+		Cleanup = cleanupAll,
+	}
+end
+
+local function createEnzoSimulator(deps: any)
+	local Services = deps.Services
+	local Config = deps.Config
+	local UI = deps.UI
+	local RunService = deps.RunService
+	local UserInputService = deps.UserInputService
+	local TweenService = deps.TweenService
+	local stage = deps.Stage
+	local genv = deps.Env
+	local stopOther = deps.StopOther
+
+	local busy = false
+	local finishFn: ((string?) -> ())? = nil
+	local actionFn: ((boolean) -> ())? = nil
+
+	local function resolveEnzoUI()
+		local pg = Services.GetPlayerGui()
+		local mainGui = pg and pg:FindFirstChild("MainGui")
+		local fishing = mainGui and mainGui:FindFirstChild("Fishing")
+		local bossBar = fishing and fishing:FindFirstChild("BossFightBar")
+		local hitBox = bossBar and bossBar:FindFirstChild("Hitbox")
+		local barObj = bossBar and bossBar:FindFirstChild("Bar")
+		local badBox = bossBar and bossBar:FindFirstChild("HitboxBad")
+		local expTpl = bossBar and bossBar:FindFirstChild("EXP")
+		local specTpl = bossBar and bossBar:FindFirstChild("Spec")
+		local mobile = mainGui and mainGui:FindFirstChild("Mobile")
+		local mobileBtn = mobile and mobile:FindFirstChild("Fishing")
+		return fishing, bossBar, hitBox, barObj, badBox, expTpl, specTpl, mobileBtn
+	end
+
+	local function stop(reason: string?)
+		if finishFn then
+			finishFn(reason)
+		end
+	end
+
+	local function triggerClick(): boolean
+		if busy and actionFn then
+			actionFn(false)
+			return true
+		end
+		return false
+	end
+
+	local function start(seconds: number?)
+		if busy then
+			if finishFn then
+				finishFn("手动结束")
+			end
+			return
+		end
+		if type(stopOther) == "function" then
+			pcall(stopOther, "切换模拟")
+		end
+
+		local fishing, bossBar, hitBox, barObj, badBox, expTpl, specTpl, mobileBtn = resolveEnzoUI()
+		if not (fishing and bossBar and hitBox and barObj) then
+			UI.ShowNotification("测试恩佐", "找不到 BossFightBar，进一次 Boss 战之后再试。", "WARN", 4)
+			return
+		end
+
+		busy = true
+		local wasAuto = (Config.Get("AutoEnzoMinigame") == true)
+		if not wasAuto then
+			Config.Set("AutoEnzoMinigame", true, true)
+		end
+		local dur = seconds or 20
+		local barSpeed = 1.32
+		local hitboxW = 0.105
+		local minGap = 0.25
+		local badLife = 2.0
+		local bossMaxHp = 1200
+		local playerMaxHp = 100
+		local bossHp = bossMaxHp
+		local playerHp = playerMaxHp
+		local bossDisplayName = "Enzo"
+
+		local barW = (barObj.Size and barObj.Size.X.Scale) or 0.0175
+		if barW <= 0 or barW >= 0.5 then
+			barW = 0.0175
+		end
+		local minX = barW * 0.5
+		local maxX = 1 - barW * 0.5
+		local span = math.max(maxX - minX, 0.0001)
+		local overridePeriod = tonumber(genv.HW_EnzoTestPeriod)
+		if overridePeriod and overridePeriod > 0.05 then
+			barSpeed = (span * 2) / overridePeriod
+		end
+		local period = (span * 2) / barSpeed
+
+		local saved = {
+			bossBarVis = bossBar.Visible,
+			hitVis = hitBox.Visible,
+			hitPos = hitBox.Position,
+			hitSize = hitBox.Size,
+			barVis = barObj.Visible,
+			barPos = barObj.Position,
+			badVis = badBox and badBox.Visible or false,
+			badPos = badBox and badBox.Position or nil,
+			badSize = badBox and badBox.Size or nil,
+		}
+
+		local fxSet: { [any]: boolean } = {}
+		local conns: { any } = {}
+		local startAt = os.clock()
+		local dirInit = (math.random() < 0.5) and -1 or 1
+		local midOff = math.clamp(0.5, minX, maxX) - minX
+		local phaseOff = (dirInit >= 0) and (midOff / barSpeed) or ((span * 2 - midOff) / barSpeed)
+		local tOrigin = startAt - phaseOff
+		local hitboxX = 0.5
+		local badX = 0.2
+		local badVisible = false
+		local badNextAt = 0
+		local lastClickAt = 0
+		local lastHudAt = 0
+		local smoothDt = 1 / 60
+
+		local stat: { [string]: any } = {
+			clicks = 0,
+			hits = 0,
+			misses = 0,
+			badHits = 0,
+			combo = 0,
+			maxCombo = 0,
+			bossHp = bossHp,
+			bossMaxHp = bossMaxHp,
+			playerHp = playerHp,
+			playerMaxHp = playerMaxHp,
+			dqs = {},
+			trace = {},
+			running = true,
+			result = "running",
+		}
+		genv.HW_EnzoStat = stat
+
+		local function getBarState(atTime: number): (number, number)
+			local dist = ((atTime - tOrigin) % period) * barSpeed
+			if dist > span then
+				return minX + (span * 2 - dist), -1
+			end
+			return minX + dist, 1
+		end
+
+		local function applyHitbox()
+			local maxStart = math.max(minX, maxX - hitboxW)
+			hitboxX = math.clamp(hitboxX, minX, maxStart)
+			local anchorX = 0.5
+			pcall(function()
+				anchorX = hitBox.AnchorPoint.X
+			end)
+			pcall(function()
+				hitBox.Size = UDim2.new(hitboxW, 0, hitBox.Size.Y.Scale, hitBox.Size.Y.Offset)
+				hitBox.Position = UDim2.new(hitboxX + hitboxW * anchorX, 0, hitBox.Position.Y.Scale, hitBox.Position.Y.Offset)
+			end)
+		end
+
+		local function newHitbox(now: number)
+			local cur = getBarState(now)
+			local maxStart = maxX - hitboxW
+			if maxStart <= minX then
+				hitboxX = minX
+				applyHitbox()
+				return
+			end
+			local tol = hitboxW * 0.3
+			local leftEnd = math.min(maxStart, cur - minGap - tol - hitboxW)
+			local rightStart = math.max(minX, cur + minGap + tol)
+			local leftLen = math.max(0, leftEnd - minX)
+			local rightLen = math.max(0, maxStart - rightStart)
+			local total = leftLen + rightLen
+			if total <= 0 then
+				hitboxX = (cur > 0.5) and minX or maxStart
+			else
+				local pick = math.random() * total
+				hitboxX = (pick < leftLen) and (minX + pick) or (rightStart + (pick - leftLen))
+			end
+			applyHitbox()
+		end
+
+		local function applyBadHitbox()
+			if not badBox then
+				return
+			end
+			local maxStart = math.max(minX, maxX - hitboxW)
+			badX = math.clamp(badX, minX, maxStart)
+			local anchorX = 0.5
+			pcall(function()
+				anchorX = badBox.AnchorPoint.X
+			end)
+			pcall(function()
+				badBox.Size = UDim2.new(hitboxW, 0, badBox.Size.Y.Scale, badBox.Size.Y.Offset)
+				badBox.Position = UDim2.new(badX + hitboxW * anchorX, 0, badBox.Position.Y.Scale, badBox.Position.Y.Offset)
+			end)
+		end
+
+		local function newBadHitbox()
+			if not badBox then
+				return
+			end
+			local maxStart = maxX - hitboxW
+			if maxStart <= minX then
+				badX = minX
+				applyBadHitbox()
+				return
+			end
+			local tol = hitboxW * 0.3
+			local leftEnd = math.min(maxStart, hitboxX - tol - 0.02 - hitboxW)
+			local rightStart = math.max(minX, hitboxX + hitboxW + tol + 0.02)
+			local leftLen = math.max(0, leftEnd - minX)
+			local rightLen = math.max(0, maxStart - rightStart)
+			local total = leftLen + rightLen
+			if total <= 0 then
+				badX = (hitboxX - minX > maxStart - hitboxX) and minX or maxStart
+			else
+				local pick = math.random() * total
+				badX = (pick < leftLen) and (minX + pick) or (rightStart + (pick - leftLen))
+			end
+			applyBadHitbox()
+		end
+
+		local function spawnExp(xScale: number, col: any)
+			if not expTpl then
+				return
+			end
+			pcall(function()
+				local fx = expTpl:Clone()
+				fx.Name = "__HWSimExp"
+				fx.AnchorPoint = Vector2.new(0.5, 0.5)
+				fx.Position = UDim2.new(xScale, 0, 0.5, 0)
+				simPaintColor(fx, col)
+				if fx:IsA("ImageLabel") or fx:IsA("ImageButton") then
+					fx.ImageTransparency = 0
+				else
+					fx.BackgroundTransparency = 0
+				end
+				fx.Visible = true
+				fx.Parent = bossBar
+				fxSet[fx] = true
+				if TweenService then
+					local sz = fx.Size
+					local goal: { [string]: any } = {
+						Size = UDim2.new(sz.X.Scale * 1.8, math.floor(sz.X.Offset * 1.8), sz.Y.Scale * 1.8, math.floor(sz.Y.Offset * 1.8)),
+					}
+					if fx:IsA("ImageLabel") or fx:IsA("ImageButton") then
+						goal.ImageTransparency = 1
+					else
+						goal.BackgroundTransparency = 1
+					end
+					local tw = TweenService:Create(fx, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), goal)
+					tw.Completed:Once(function()
+						fxSet[fx] = nil
+						pcall(function()
+							fx:Destroy()
+						end)
+					end)
+					tw:Play()
+				else
+					task.delay(0.12, function()
+						fxSet[fx] = nil
+						pcall(function()
+							fx:Destroy()
+						end)
+					end)
+				end
+			end)
+		end
+
+		local function spawnSpecs(xScale: number, dir: number, col: any)
+			if not specTpl then
+				return
+			end
+			for _ = 1, math.random(3, 5) do
+				pcall(function()
+					local fx = specTpl:Clone()
+					fx.Name = "__HWSimSpec"
+					fx.AnchorPoint = Vector2.new(0.5, 0.5)
+					fx.Position = UDim2.new(xScale, 0, 0.5, 0)
+					fx.Rotation = math.random(0, 359)
+					simPaintColor(fx, col)
+					if fx:IsA("ImageLabel") or fx:IsA("ImageButton") then
+						fx.ImageTransparency = 0
+					else
+						fx.BackgroundTransparency = 0
+					end
+					fx.Visible = true
+					fx.Parent = bossBar
+					fxSet[fx] = true
+					local flyDur = 0.3 + math.random() * 0.35
+					local dx = dir * (0.12 + math.random() * 0.18)
+					local dy = (math.random() - 0.5) * 0.10
+					if TweenService then
+						local goal: { [string]: any } = {
+							Position = UDim2.new(xScale + dx, 0, 0.5 + dy, 0),
+						}
+						if fx:IsA("ImageLabel") or fx:IsA("ImageButton") then
+							goal.ImageTransparency = 1
+						else
+							goal.BackgroundTransparency = 1
+						end
+						local tw = TweenService:Create(fx, TweenInfo.new(flyDur, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), goal)
+						tw.Completed:Once(function()
+							fxSet[fx] = nil
+							pcall(function()
+								fx:Destroy()
+							end)
+						end)
+						tw:Play()
+					else
+						task.delay(flyDur, function()
+							fxSet[fx] = nil
+							pcall(function()
+								fx:Destroy()
+							end)
+						end)
+					end
+				end)
+			end
+		end
+
+		local function stopTest(reason: string?)
+			if not busy then
+				return
+			end
+			busy = false
+			finishFn = nil
+			actionFn = nil
+			for _, c in ipairs(conns) do
+				pcall(function()
+					c:Disconnect()
+				end)
+			end
+			table.clear(conns)
+			for fx in pairs(fxSet) do
+				fxSet[fx] = nil
+				pcall(function()
+					fx:Destroy()
+				end)
+			end
+			pcall(function()
+				bossBar.Visible = saved.bossBarVis
+				hitBox.Visible = saved.hitVis
+				hitBox.Position = saved.hitPos
+				hitBox.Size = saved.hitSize
+				barObj.Visible = saved.barVis
+				barObj.Position = saved.barPos
+				if badBox then
+					badBox.Visible = saved.badVis
+					if saved.badPos then
+						badBox.Position = saved.badPos
+					end
+					if saved.badSize then
+						badBox.Size = saved.badSize
+					end
+				end
+			end)
+			stage.Cleanup()
+			Config.Set("AutoEnzoMinigame", wasAuto, true)
+			stat.running = false
+			stat.bossHp = bossHp
+			stat.playerHp = playerHp
+			stat.result = reason or "done"
+			local title = (reason == "胜利") and "恩佐 · 胜利" or ((reason == "失败") and "恩佐 · 战败" or "恩佐模拟结束")
+			UI.ShowNotification(
+				title,
+				string.format("命中 %d / %d（误触红区 %d）| 最高连击 %d", stat.hits, stat.clicks, stat.badHits, stat.maxCombo),
+				(reason == "胜利" or stat.hits > stat.misses) and "SUCCESS" or "WARN",
+				5
+			)
+		end
+		finishFn = stopTest
+
+		local function onAction(isTouch: boolean)
+			if not busy then
+				return
+			end
+			local now = os.clock()
+			if (now - lastClickAt) < 0.03 then
+				return
+			end
+			lastClickAt = now
+
+			local lead = isTouch and 0.06 or 0.025
+			local cur = getBarState(now - lead)
+			local visPos, visDir = getBarState(now + smoothDt)
+			local tol = hitboxW * 0.3
+			local isHit = (cur >= hitboxX - tol) and (cur <= hitboxX + hitboxW + tol)
+
+			local dq = 0
+			pcall(function()
+				local hcx = hitBox.AbsolutePosition.X + hitBox.AbsoluteSize.X * 0.5
+				local bcx = barObj.AbsolutePosition.X + barObj.AbsoluteSize.X * 0.5
+				dq = math.abs(bcx - hcx)
+			end)
+			stat.clicks = stat.clicks + 1
+			if #stat.dqs < 60 then
+				table.insert(stat.dqs, math.floor(dq * 10) / 10)
+			end
+			if #stat.trace < 40 then
+				local fr = genv.HW_EnzoFire
+				table.insert(stat.trace, {
+					d = math.floor(dq * 10) / 10,
+					fireDx = fr and math.floor(fr.dx * 10) / 10 or nil,
+					v = fr and math.floor(fr.v) or nil,
+				})
+			end
+
+			if isHit then
+				stat.hits = stat.hits + 1
+				stat.combo = stat.combo + 1
+				if stat.combo > stat.maxCombo then
+					stat.maxCombo = stat.combo
+				end
+				bossHp = math.max(0, bossHp - 100)
+				stat.bossHp = bossHp
+				stage.Shake(fishing, 0.005, 0.15)
+				spawnExp(visPos, SIM_HIT_COLOR)
+				spawnSpecs(visPos, visDir, SIM_HIT_COLOR)
+				newHitbox(now)
+				if badVisible and badBox then
+					local lo = hitboxX - tol - 0.02
+					local hi = hitboxX + hitboxW + tol + 0.02
+					if lo < badX + hitboxW and badX < hi then
+						newBadHitbox()
+					end
+				end
+				stage.UpdateHud(bossDisplayName, bossHp, bossMaxHp, playerHp, playerMaxHp, math.max(0, dur - (now - startAt)))
+				if bossHp <= 0 then
+					stopTest("胜利")
+				end
+			else
+				local hitBad = badVisible and badBox ~= nil and (cur >= badX) and (cur <= badX + hitboxW)
+				stat.combo = 0
+				stat.misses = stat.misses + 1
+				if hitBad then
+					stat.badHits = stat.badHits + 1
+					playerHp = math.max(0, playerHp - 25)
+					stage.FlashGlow(SIM_MISS_COLOR, 0.35)
+					stage.Shake(fishing, 0.008, 0.18)
+					spawnExp(visPos, SIM_MISS_COLOR)
+					spawnSpecs(visPos, visDir, SIM_MISS_COLOR)
+					newBadHitbox()
+					badNextAt = now + badLife
+				else
+					playerHp = math.max(0, playerHp - 15)
+					stage.FlashGlow(SIM_MISS_COLOR, 0.35)
+				end
+				stat.playerHp = playerHp
+				stage.UpdateHud(bossDisplayName, bossHp, bossMaxHp, playerHp, playerMaxHp, math.max(0, dur - (now - startAt)))
+				if playerHp <= 0 then
+					stopTest("失败")
+				end
+			end
+		end
+		actionFn = onAction
+
+		-- Enter stage
+		stage.BeginHud({ fishing = fishing, modeNode = bossBar, showSkillLocks = true })
+		bossBar.Visible = true
+		hitBox.Visible = true
+		barObj.Visible = true
+		newHitbox(startAt)
+		if badBox then
+			newBadHitbox()
+			badVisible = true
+			badBox.Visible = true
+			badNextAt = startAt + badLife
+		end
+		stage.UpdateHud(bossDisplayName, bossHp, bossMaxHp, playerHp, playerMaxHp, dur)
+		stage.FlashGlow(SIM_WHITE_COLOR, 0.6)
+		UI.ShowNotification("恩佐模拟", "已开始，再次点击可随时结束", "INFO", 2)
+
+		if RunService then
+			table.insert(conns, RunService.RenderStepped:Connect(function(dt: number)
+				if not busy then
+					return
+				end
+				local now = os.clock()
+				local el = now - startAt
+				if el >= dur then
+					stopTest("时间到")
+					return
+				end
+				smoothDt = math.clamp(smoothDt + ((dt or 0.016) - smoothDt) * 0.15, 0.004, 0.05)
+				local cur = getBarState(now + smoothDt)
+				local anchorX = 0.5
+				pcall(function()
+					anchorX = barObj.AnchorPoint.X
+				end)
+				pcall(function()
+					barObj.Position = UDim2.new(cur - barW * 0.5 + barW * anchorX, 0, barObj.Position.Y.Scale, barObj.Position.Y.Offset)
+				end)
+				if badBox and now >= badNextAt then
+					if badVisible then
+						badVisible = false
+						badBox.Visible = false
+						badNextAt = now + 0.15
+					else
+						newBadHitbox()
+						badVisible = true
+						badBox.Visible = true
+						badNextAt = now + badLife
+					end
+				end
+				if (now - lastHudAt) >= 0.2 then
+					lastHudAt = now
+					stage.UpdateHud(bossDisplayName, bossHp, bossMaxHp, playerHp, playerMaxHp, dur - el)
+				end
+			end))
+		end
+
+		if UserInputService then
+			table.insert(conns, UserInputService.InputBegan:Connect(function(input: any, gpe: boolean)
+				if gpe or not busy then
+					return
+				end
+				local ut = input.UserInputType
+				if ut == Enum.UserInputType.MouseButton1 then
+					onAction(false)
+				elseif ut == Enum.UserInputType.Touch then
+					onAction(true)
+				end
+			end))
+		end
+		if mobileBtn and mobileBtn:IsA("GuiButton") then
+			table.insert(conns, mobileBtn.MouseButton1Down:Connect(function()
+				if not busy then
+					return
+				end
+				local isTouch = false
+				pcall(function()
+					if UserInputService then
+						isTouch = (UserInputService:GetLastInputType() == Enum.UserInputType.Touch)
+					end
+				end)
+				onAction(isTouch)
+			end))
+		end
+	end
+
+	return {
+		Start = start,
+		Stop = stop,
+		TriggerClick = triggerClick,
+		IsActive = function()
+			return busy
+		end,
+	}
+end
+
+local function createOctoSimulator(deps: any)
+	local Services = deps.Services
+	local Config = deps.Config
+	local UI = deps.UI
+	local RunService = deps.RunService
+	local UserInputService = deps.UserInputService
+	local TweenService = deps.TweenService
+	local stage = deps.Stage
+	local genv = deps.Env
+	local resolveRhythmGui = deps.ResolveRhythmGui
+	local stopOther = deps.StopOther
+
+	local busy = false
+	local finishFn: ((string?) -> ())? = nil
+	local tryHitFn: ((string) -> boolean)? = nil
+
+	local function stop(reason: string?)
+		if finishFn then
+			finishFn(reason)
+		end
+	end
+
+	local function tryHit(lane: string): boolean
+		if busy and tryHitFn then
+			return tryHitFn(lane)
+		end
+		return false
+	end
+
+	local function start()
+		if busy then
+			if finishFn then
+				finishFn("手动结束")
+			end
+			return
+		end
+		if type(stopOther) == "function" then
+			pcall(stopOther, "切换模拟")
+		end
+
+		local pg = Services.GetPlayerGui()
+		local mainGui = pg and pg:FindFirstChild("MainGui")
+		local fishing = mainGui and mainGui:FindFirstChild("Fishing")
+		local rhythm = resolveRhythmGui(pg)
+		if not (fishing and rhythm) then
+			UI.ShowNotification("测试错误", "游戏中找不到 Rhythm 界面！", "WARN", 4)
+			return
+		end
+
+		busy = true
+		local wasAuto = (Config.Get("OctoAutoMinigame") == true)
+		if not wasAuto then
+			Config.Set("OctoAutoMinigame", true, true)
+		end
+		local dur = 22
+		local bossMaxHp = 2000
+		local playerMaxHp = 100
+		local bossHp = bossMaxHp
+		local playerHp = playerMaxHp
+		local bossDisplayName = "Nameless Octoparasite"
+
+		local laneFrames: { [string]: any } = {}
+		local targetY: { [string]: number } = {}
+		local savedNoteVis: { [any]: boolean } = {}
+		local notes: { [string]: { any } } = { A = {}, S = {}, D = {} }
+		local savedRhythmVis = rhythm.Visible
+		local fxSet: { [any]: boolean } = {}
+		local conns: { any } = {}
+		local startAt = os.clock()
+		local nextSpawnAt = startAt + 1.2
+		local lastHudAt = 0
+
+		for _, info in ipairs(SIM_LANES) do
+			local prog = rhythm:FindFirstChild(info.name)
+			if prog then
+				laneFrames[info.lane] = prog
+				local bf = prog:FindFirstChild("BarFrame")
+				targetY[info.lane] = (bf and bf.Position.Y.Scale) or 0.76
+				local nf = prog:FindFirstChild("NoteFrame")
+				if nf and nf:IsA("GuiObject") then
+					savedNoteVis[nf] = nf.Visible
+					nf.Visible = false
+				end
+				for _, ch in ipairs(prog:GetChildren()) do
+					if ch.Name == "Note_FX" then
+						pcall(function()
+							ch:Destroy()
+						end)
+					end
+				end
+			end
+		end
+
+		local stat: { [string]: any } = {
+			hits = 0,
+			misses = 0,
+			trapHits = 0,
+			trapDodged = 0,
+			combo = 0,
+			maxCombo = 0,
+			bossHp = bossHp,
+			bossMaxHp = bossMaxHp,
+			playerHp = playerHp,
+			playerMaxHp = playerMaxHp,
+			running = true,
+			result = "running",
+		}
+		genv.HW_OctoStat = stat
+
+		local function spawnExpFx(lane: string)
+			local prog = laneFrames[lane]
+			local expTpl = prog and prog:FindFirstChild("EXP")
+			if not expTpl then
+				return
+			end
+			pcall(function()
+				local fx = expTpl:Clone()
+				fx.Name = "EXP_FX"
+				fx.Visible = true
+				fx.Parent = prog
+				fxSet[fx] = true
+				local sx = fx.Size.X.Scale
+				local sy = fx.Size.Y.Scale
+				fx.Size = UDim2.fromScale(sx * 0.6, sy * 0.6)
+				local goal: { [string]: any } = {
+					Size = UDim2.fromScale(sx * 1.6, sy * 1.6),
+				}
+				if fx:IsA("ImageLabel") or fx:IsA("ImageButton") then
+					goal.ImageTransparency = 1
+				else
+					goal.BackgroundTransparency = 1
+				end
+				if TweenService then
+					local tw = TweenService:Create(fx, TweenInfo.new(0.45, Enum.EasingStyle.Quad, Enum.EasingDirection.In), goal)
+					tw.Completed:Once(function()
+						fxSet[fx] = nil
+						pcall(function()
+							fx:Destroy()
+						end)
+					end)
+					tw:Play()
+				else
+					task.delay(0.45, function()
+						fxSet[fx] = nil
+						pcall(function()
+							fx:Destroy()
+						end)
+					end)
+				end
+			end)
+		end
+
+		local function spawnNote(lane: string, isTrap: boolean)
+			local prog = laneFrames[lane]
+			local tpl = prog and prog:FindFirstChild("NoteFrame")
+			if not (prog and tpl) then
+				return
+			end
+			local ok, gui = pcall(function()
+				local g = tpl:Clone()
+				g.Name = "Note_FX"
+				g.Visible = true
+				g.Position = UDim2.new(tpl.Position.X.Scale, tpl.Position.X.Offset, -0.05, 0)
+				if isTrap then
+					g.BackgroundColor3 = SIM_TRAP_COLOR
+				end
+				g.Parent = prog
+				return g
+			end)
+			if ok and gui then
+				table.insert(notes[lane], { gui = gui, t = 0, trap = isTrap == true })
+			end
+		end
+
+		local function stopTest(reason: string?)
+			if not busy then
+				return
+			end
+			busy = false
+			finishFn = nil
+			tryHitFn = nil
+			for _, c in ipairs(conns) do
+				pcall(function()
+					c:Disconnect()
+				end)
+			end
+			table.clear(conns)
+			for _, info in ipairs(SIM_LANES) do
+				local list = notes[info.lane]
+				for _, item in ipairs(list) do
+					pcall(function()
+						item.gui:Destroy()
+					end)
+				end
+				table.clear(list)
+			end
+			for fx in pairs(fxSet) do
+				fxSet[fx] = nil
+				pcall(function()
+					fx:Destroy()
+				end)
+			end
+			for nf, vis in pairs(savedNoteVis) do
+				pcall(function()
+					if nf and nf.Parent then
+						nf.Visible = vis
+					end
+				end)
+			end
+			pcall(function()
+				rhythm.Visible = savedRhythmVis
+			end)
+			stage.Cleanup()
+			Config.Set("OctoAutoMinigame", wasAuto, true)
+			stat.running = false
+			stat.bossHp = bossHp
+			stat.playerHp = playerHp
+			stat.result = reason or "done"
+			local title = (reason == "胜利") and "章鱼 · 胜利" or ((reason == "失败") and "章鱼 · 战败" or "章鱼模拟结束")
+			UI.ShowNotification(
+				title,
+				string.format("命中 %d | 失误 %d | 躲红 %d | 误触红 %d | 最高连击 %d", stat.hits, stat.misses, stat.trapDodged, stat.trapHits, stat.maxCombo),
+				(reason == "胜利" or stat.hits > stat.misses) and "SUCCESS" or "WARN",
+				5
+			)
+		end
+		finishFn = stopTest
+
+		local function handleHit(lane: string): boolean
+			if not busy then
+				return false
+			end
+			local list = notes[lane]
+			local ty = targetY[lane] or 0.76
+			if not list then
+				return false
+			end
+			local bestIdx: number? = nil
+			local bestDiff = math.huge
+			for i, item in ipairs(list) do
+				if item.gui and item.gui.Parent then
+					local d = math.abs(item.gui.Position.Y.Scale - ty)
+					if d <= 0.22 and d < bestDiff then
+						bestIdx = i
+						bestDiff = d
+					end
+				end
+			end
+			local now = os.clock()
+			if bestIdx then
+				local item = table.remove(list, bestIdx)
+				pcall(function()
+					item.gui:Destroy()
+				end)
+				if item.trap then
+					stat.trapHits = stat.trapHits + 1
+					stat.combo = 0
+					playerHp = math.max(0, playerHp - 20)
+					stat.playerHp = playerHp
+					stage.FlashGlow(SIM_MISS_COLOR, 0.35)
+					stage.Shake(fishing, 0.006, 0.14)
+				else
+					stat.hits = stat.hits + 1
+					stat.combo = stat.combo + 1
+					if stat.combo > stat.maxCombo then
+						stat.maxCombo = stat.combo
+					end
+					bossHp = math.max(0, bossHp - 100)
+					stat.bossHp = bossHp
+					spawnExpFx(lane)
+					stage.Shake(fishing, 0.003, 0.09)
+				end
+			else
+				stat.misses = stat.misses + 1
+				stat.combo = 0
+				playerHp = math.max(0, playerHp - 10)
+				stat.playerHp = playerHp
+				stage.FlashGlow(SIM_MISS_COLOR, 0.28)
+			end
+			stage.UpdateHud(bossDisplayName, bossHp, bossMaxHp, playerHp, playerMaxHp, math.max(0, dur - (now - startAt)))
+			if bossHp <= 0 then
+				stopTest("胜利")
+			elseif playerHp <= 0 then
+				stopTest("失败")
+			end
+			return true
+		end
+		tryHitFn = handleHit
+
+		-- Enter stage
+		stage.BeginHud({ fishing = fishing, modeNode = rhythm, showSkillLocks = true })
+		rhythm.Visible = true
+		stage.UpdateHud(bossDisplayName, bossHp, bossMaxHp, playerHp, playerMaxHp, dur)
+		stage.FlashGlow(SIM_WHITE_COLOR, 0.6)
+		UI.ShowNotification("章鱼模拟", "已开始，再次点击可随时结束", "INFO", 2)
+
+		if RunService then
+			table.insert(conns, RunService.Heartbeat:Connect(function(dt: number)
+				if not busy then
+					return
+				end
+				local now = os.clock()
+				local el = now - startAt
+				if el >= dur then
+					stopTest("时间到")
+					return
+				end
+				if now >= nextSpawnAt then
+					local pickInfo = SIM_LANES[math.random(1, #SIM_LANES)]
+					spawnNote(pickInfo.lane, false)
+					if math.random() < 0.30 then
+						local others = {}
+						for _, inf in ipairs(SIM_LANES) do
+							if inf.lane ~= pickInfo.lane then
+								table.insert(others, inf.lane)
+							end
+						end
+						spawnNote(others[math.random(1, #others)], true)
+					end
+					local speedRatio = math.clamp(el / 40, 0, 1)
+					nextSpawnAt = now + (0.5 - 0.2 * speedRatio)
+				end
+
+				local step = dt or 0.016
+				local playerHurt = false
+				for _, info in ipairs(SIM_LANES) do
+					local list = notes[info.lane]
+					local ty = targetY[info.lane] or 0.76
+					for i = #list, 1, -1 do
+						local item = list[i]
+						item.t = item.t + step / 1.4
+						local ny = -0.05 + 1.15 * item.t
+						pcall(function()
+							item.gui.Position = UDim2.new(item.gui.Position.X.Scale, item.gui.Position.X.Offset, ny, 0)
+						end)
+						if ny > ty + 0.22 then
+							pcall(function()
+								item.gui:Destroy()
+							end)
+							table.remove(list, i)
+							if item.trap then
+								stat.trapDodged = stat.trapDodged + 1
+							else
+								stat.misses = stat.misses + 1
+								stat.combo = 0
+								playerHp = math.max(0, playerHp - 12)
+								stat.playerHp = playerHp
+								playerHurt = true
+							end
+						end
+					end
+				end
+				if playerHurt then
+					stage.FlashGlow(SIM_MISS_COLOR, 0.28)
+					stage.UpdateHud(bossDisplayName, bossHp, bossMaxHp, playerHp, playerMaxHp, dur - el)
+					if playerHp <= 0 then
+						stopTest("失败")
+						return
+					end
+				end
+				if (now - lastHudAt) >= 0.2 then
+					lastHudAt = now
+					stage.UpdateHud(bossDisplayName, bossHp, bossMaxHp, playerHp, playerMaxHp, dur - el)
+				end
+			end))
+		end
+
+		if UserInputService then
+			table.insert(conns, UserInputService.InputBegan:Connect(function(input: any, gpe: boolean)
+				if gpe or not busy then
+					return
+				end
+				for _, info in ipairs(SIM_LANES) do
+					if input.KeyCode == info.keyCode then
+						handleHit(info.lane)
+						break
+					end
+				end
+			end))
+		end
+		for _, info in ipairs(SIM_LANES) do
+			local prog = laneFrames[info.lane]
+			local btn = prog and prog:FindFirstChild("Button")
+			if btn and btn:IsA("GuiButton") then
+				table.insert(conns, btn.MouseButton1Click:Connect(function()
+					if busy then
+						handleHit(info.lane)
+					end
+				end))
+			end
+		end
+	end
+
+	return {
+		Start = start,
+		Stop = stop,
+		TryHit = tryHit,
+		IsActive = function()
+			return busy
+		end,
+	}
+end
+
 function BossAndMinigames.Init(ctx)
 	local Compat = ctx.Compat
 	local Janitor = ctx.Janitor
@@ -5250,22 +6659,33 @@ function BossAndMinigames.Init(ctx)
 	local tabTeleports = Tabs["传送"]
 	local Shared = ctx.Shared
 
+	local function isGuiActuallyVisible(inst: any, pg: any): boolean
+		if not inst or not inst.Parent then
+			return false
+		end
+		local hideGameUI = Config.Get("HideGameUI") == true
+		local p = inst
+		for _ = 1, 16 do
+			if not p or p == pg then
+				break
+			end
+			if p:IsA("GuiObject") then
+				if p.Visible ~= true then
+					return false
+				end
+			elseif p:IsA("LayerCollector") then
+				if p.Enabled ~= true and not hideGameUI then
+					return false
+				end
+			end
+			p = p.Parent
+		end
+		return true
+	end
+
 	-- ============================================================
-	-- 1. Boss Tab: Octopus Rhythm & Boss Farm
+	-- 1. Boss Tab: Unified All-Boss Minigames, Tests & Boss Farm
 	-- ============================================================
-	local octoHdr = UI.CreateCategoryHeader(tabBoss, "无名章鱼寄生体(隐藏Boss)")
-	octoHdr.LayoutOrder = 10
-	local octoCard = UI.CreateCardGroup(tabBoss)
-	octoCard.LayoutOrder = 11
-
-	UI.CreateToggle(octoCard, "自动玩小游戏（节奏机器人）", "机器人自动安全打拍子", Config.Get("OctoAutoMinigame"), function(v)
-		Config.Set("OctoAutoMinigame", v, true)
-	end, nil, "OctoAutoMinigame")
-
-	UI.CreateSlider(octoCard, "节奏命中率（Accuracy %）", "打拍子准确度（92% - 96% 保证账号绝对安全）", 70, 100, Config.Get("RhythmAccuracy") or 100, false, "%", function(v)
-		Config.Set("RhythmAccuracy", v, true)
-	end, nil, "RhythmAccuracy")
-
 	local cachedRhythmGui: any = nil
 	local rhythmMissAt = 0
 
@@ -5294,114 +6714,131 @@ function BossAndMinigames.Init(ctx)
 		return r
 	end
 
-	local testOctoParent = (Shared and Shared.FishCard) or octoCard
-	UI.CreateButton(testOctoParent, "🧪 测试章鱼小游戏（A-S-D）", "打开 3 轨 A-S-D 界面，生成测试音符以验证机器人立即完美击中", "点击测试", function()
-		task.spawn(function()
-			local pg = Services.GetPlayerGui()
-			local mainGui = pg and pg:FindFirstChild("MainGui")
-			local fishing = mainGui and mainGui:FindFirstChild("Fishing")
-			local rhythm = resolveRhythmGui(pg)
-			if not rhythm then
-				UI.ShowNotification("测试错误", "游戏中找不到 Rhythm 界面！", "WARN", 4)
-				return
+	local simStage = createBossSimStage({
+		Services = Services,
+		TweenService = TweenService,
+		RunService = RunService,
+	})
+	local enzoSim: any = nil
+	local octoSim: any = nil
+	enzoSim = createEnzoSimulator({
+		Services = Services,
+		Config = Config,
+		UI = UI,
+		RunService = RunService,
+		UserInputService = UserInputService,
+		TweenService = TweenService,
+		Stage = simStage,
+		Env = genv,
+		StopOther = function(r)
+			if octoSim then
+				octoSim.Stop(r)
 			end
-			local origFVis = fishing and fishing.Visible
-			local origRVis = rhythm.Visible
-			if fishing then
-				fishing.Visible = true
+		end,
+	})
+	octoSim = createOctoSimulator({
+		Services = Services,
+		Config = Config,
+		UI = UI,
+		RunService = RunService,
+		UserInputService = UserInputService,
+		TweenService = TweenService,
+		Stage = simStage,
+		Env = genv,
+		ResolveRhythmGui = resolveRhythmGui,
+		StopOther = function(r)
+			if enzoSim then
+				enzoSim.Stop(r)
 			end
-			rhythm.Visible = true
-			UI.ShowNotification("🧪 测试中", "A-S-D 界面已打开！正在生成测试音符...", "SUCCESS", 3)
-
-			local lanes = {
-				{ name = "ProgressionA", key = "A", keyCode = Enum.KeyCode.A },
-				{ name = "ProgressionS", key = "S", keyCode = Enum.KeyCode.S },
-				{ name = "ProgressionD", key = "D", keyCode = Enum.KeyCode.D },
-			}
-
-			for _, laneData in ipairs(lanes) do
-				if not UI.IsRunning() then
-					break
-				end
-				local prog = rhythm:FindFirstChild(laneData.name)
-				if prog and prog.Visible then
-					local bFrame = prog:FindFirstChild("BarFrame")
-					local btn = prog:FindFirstChild("Button")
-					local nFrame = prog:FindFirstChild("NoteFrame")
-					local expImg = prog:FindFirstChild("EXP")
-
-					local testNote = Instance.new("Frame")
-					testNote.Name = "TestNote_" .. laneData.key
-					testNote.Size = (nFrame and nFrame.Size) or UDim2.new(0.8, 0, 0, 24)
-					testNote.Position = UDim2.new(0.1, 0, 0, 0)
-					testNote.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-					testNote.BorderSizePixel = 0
-					testNote.ZIndex = 100
-					testNote.Parent = prog
-					local tCorner = Instance.new("UICorner")
-					tCorner.CornerRadius = UDim.new(0, 4)
-					tCorner.Parent = testNote
-
-					local targetPos = (bFrame and bFrame.Position) or UDim2.new(0.1, 0, 0.8, 0)
-					if TweenService then
-						TweenService:Create(testNote, TweenInfo.new(1.1, Enum.EasingStyle.Linear), { Position = targetPos }):Play()
-					end
-
-					task.delay(0.9, function()
-						if not UI.IsRunning() then
-							if testNote and testNote.Parent then
-								testNote:Destroy()
-							end
-							return
-						end
-						if testNote and testNote.Parent then
-							Compat.SendKey(laneData.keyCode, 0.02)
-							if btn and btn:IsA("GuiButton") then
-								pcall(function()
-									local bp = btn.AbsolutePosition
-									local bs = btn.AbsoluteSize
-									Compat.SendMouseClick(bp.X + bs.X * 0.5, bp.Y + bs.Y * 0.5, 0.02)
-								end)
-								if btn.Activated then
-									Compat.FireSignalSafe(btn.Activated)
-								end
-								if btn.MouseButton1Click then
-									Compat.FireSignalSafe(btn.MouseButton1Click)
-								end
-							end
-							if expImg and expImg:IsA("ImageLabel") then
-								pcall(function()
-									expImg.Visible = true
-									task.delay(0.2, function()
-										if expImg and expImg.Parent then
-											expImg.Visible = false
-										end
-									end)
-								end)
-							end
-							testNote.BackgroundColor3 = Color3.fromRGB(80, 255, 120)
-							UI.ShowNotification("✨ PERFECT!", "机器人已自动按下 [" .. laneData.key .. "] 轨道的音符！", "SUCCESS", 2)
-							task.delay(0.3, function()
-								if testNote and testNote.Parent then
-									testNote:Destroy()
-								end
-							end)
-						end
-					end)
-					task.wait(0.5)
-				end
-			end
-
-			task.wait(2.2)
-			if fishing and fishing.Parent then
-				fishing.Visible = origFVis
-			end
-			if rhythm and rhythm.Parent then
-				rhythm.Visible = origRVis
-			end
-			UI.ShowNotification("🎉 测试完成", "已验证机器人 100% 自动击中音符成功！", "SUCCESS", 4)
-		end)
+		end,
+	})
+	genv.HW_EnzoTest = enzoSim.Start
+	genv.HW_EnzoStop = enzoSim.Stop
+	genv.HW_EnzoActive = enzoSim.IsActive
+	genv.HW_OctoTest = octoSim.Start
+	genv.HW_OctoStop = octoSim.Stop
+	genv.HW_OctoActive = octoSim.IsActive
+	Janitor:AddCleanup(function()
+		pcall(octoSim.Stop, "卸载")
+		pcall(enzoSim.Stop, "卸载")
+		pcall(simStage.Cleanup)
+		genv.HW_EnzoTest = nil
+		genv.HW_EnzoStop = nil
+		genv.HW_EnzoActive = nil
+		genv.HW_OctoTest = nil
+		genv.HW_OctoStop = nil
+		genv.HW_OctoActive = nil
+		genv.HW_EnzoStat = nil
+		genv.HW_EnzoFire = nil
+		genv.HW_OctoStat = nil
 	end)
+
+	local allBossHdr = UI.CreateCategoryHeader(tabBoss, "BOSS游戏")
+	allBossHdr.LayoutOrder = 5
+	local allBossCard = UI.CreateCardGroup(tabBoss)
+	allBossCard.LayoutOrder = 6
+
+	UI.CreateToggle(allBossCard, "自动所有BOSS游戏", "自动检测当前BOSS并开启对应自动小游戏", Config.Get("AutoAllBossGames"), function(v)
+		Config.Set("AutoAllBossGames", v, true)
+		if type(genv.HW_WhiteTigerParkourSync) == "function" then
+			pcall(genv.HW_WhiteTigerParkourSync, v)
+		end
+	end, nil, "AutoAllBossGames")
+
+	local BOSS_TEST_OPTIONS = { "无名章鱼", "恩佐/龙钓海", "白虎跑酷", "怒目金刚" }
+	UI.CreateDropdown(allBossCard, "测试BOSS游戏", "选择要本地测试的BOSS游戏，不消耗任何东西", BOSS_TEST_OPTIONS, Config.Get("BossTestSelection") or "怒目金刚", function(v)
+		Config.Set("BossTestSelection", v, true)
+	end, nil, "BossTestSelection")
+
+	UI.CreateButton(allBossCard, "测试BOSS游戏", "本地测试选中的BOSS游戏，不消耗任何东西，自动开启通关，再点退出", "开始测试", function()
+		local sel = tostring(Config.Get("BossTestSelection") or "怒目金刚")
+		local function stopOthers(keep: string)
+			if keep ~= "无名章鱼" and type(genv.HW_OctoActive) == "function" and genv.HW_OctoActive() and type(genv.HW_OctoStop) == "function" then
+				pcall(genv.HW_OctoStop, "切换测试")
+			end
+			if keep ~= "恩佐/龙钓海" and type(genv.HW_EnzoActive) == "function" and genv.HW_EnzoActive() and type(genv.HW_EnzoStop) == "function" then
+				pcall(genv.HW_EnzoStop, "切换测试")
+			end
+			if keep ~= "白虎跑酷" and type(genv.HW_WhiteTigerParkourActive) == "function" and genv.HW_WhiteTigerParkourActive() and type(genv.HW_WhiteTigerParkourStop) == "function" then
+				pcall(genv.HW_WhiteTigerParkourStop)
+			end
+			if keep ~= "怒目金刚" and type(genv.HW_VajraActive) == "function" and genv.HW_VajraActive() and type(genv.HW_VajraStop) == "function" then
+				pcall(genv.HW_VajraStop)
+			end
+		end
+
+		stopOthers(sel)
+		if sel == "无名章鱼" then
+			if type(genv.HW_OctoTest) == "function" then
+				task.spawn(genv.HW_OctoTest)
+			else
+				UI.ShowNotification("测试BOSS游戏", "无名章鱼模块尚未就绪。", "WARN", 3)
+			end
+		elseif sel == "恩佐/龙钓海" then
+			if type(genv.HW_EnzoTest) == "function" then
+				task.spawn(genv.HW_EnzoTest, 12)
+			else
+				UI.ShowNotification("测试BOSS游戏", "恩佐模块尚未就绪。", "WARN", 3)
+			end
+		elseif sel == "白虎跑酷" then
+			if type(genv.HW_WhiteTigerParkourTest) == "function" then
+				task.spawn(genv.HW_WhiteTigerParkourTest)
+			else
+				UI.ShowNotification("测试BOSS游戏", "白虎跑酷模块尚未就绪。", "WARN", 3)
+			end
+		else
+			if type(genv.HW_VajraTest) == "function" then
+				task.spawn(genv.HW_VajraTest)
+			else
+				UI.ShowNotification("测试BOSS游戏", "怒目金刚模块尚未就绪。", "WARN", 3)
+			end
+		end
+	end)
+
+	local octoHdr = UI.CreateCategoryHeader(tabBoss, "无名章鱼寄生体(隐藏Boss)")
+	octoHdr.LayoutOrder = 10
+	local octoCard = UI.CreateCardGroup(tabBoss)
+	octoCard.LayoutOrder = 11
 
 	UI.CreateButton(octoCard, "传送到章鱼寄生体", "传送到海洋隐藏Boss浮标", "传送", function()
 		local root = Services.GetRoot()
@@ -5439,19 +6876,6 @@ function BossAndMinigames.Init(ctx)
 			warnedSecretEquip = false
 		end
 	end, nil, "AutoFarmSecretBoss")
-
-	UI.CreateToggle(bossFarmCard, "自动恩佐/龙钓海小游戏", "极小概率封号", Config.Get("AutoEnzoMinigame"), function(v)
-		Config.Set("AutoEnzoMinigame", v, true)
-	end, nil, "AutoEnzoMinigame")
-
-	UI.CreateButton(bossFarmCard, "🧪 测试恩佐小游戏（本地模拟）", "本地摆一局 Boss 小游戏：随机判定区 + 光标来回扫，直接看自动点击的命中率", "开始测试", function()
-		local fn = genv.HW_EnzoTest
-		if type(fn) == "function" then
-			task.spawn(fn, 12)
-		else
-			UI.ShowNotification("测试恩佐", "脚本还没加载完，稍等一下再点。", "WARN", 3)
-		end
-	end)
 
 	UI.CreateButton(bossFarmCard, "传送到Enzo", "传送到Enzo竞技场", "传送", function()
 		local root = Services.GetRoot()
@@ -5628,14 +7052,26 @@ function BossAndMinigames.Init(ctx)
 		if not itemFrame then
 			return false
 		end
-		if itemFrame:GetAttribute("Favorite") == true then
+		if itemFrame:GetAttribute("IsFavorite") == true or itemFrame:GetAttribute("Favorite") == true then
 			return true
 		end
-		if string.find(string.lower(itemFrame.Name), "favorite", 1, true) then
+		local lowerName = string.lower(itemFrame.Name)
+		if string.find(lowerName, "favorite", 1, true) then
+			return true
+		end
+		local attrItemName = itemFrame:GetAttribute("ItemName")
+		if type(attrItemName) == "string" and string.find(string.lower(attrItemName), "favorite", 1, true) then
 			return true
 		end
 		local flag = itemFrame:FindFirstChild("Favorite")
 		if flag and flag:IsA("BoolValue") and flag.Value then
+			return true
+		end
+		local btn = itemFrame:FindFirstChild("Button")
+		local favContainer = btn and btn:FindFirstChild("Favorite")
+		local favBtn = favContainer and favContainer:FindFirstChild("TextButton")
+		local star = favBtn and favBtn:FindFirstChild("Star")
+		if star and star:IsA("GuiObject") and star.Visible then
 			return true
 		end
 		for _, n in ipairs({ "FavIcon", "FavoriteIcon", "FavBtn", "FavFrame", "Heart" }) do
@@ -5743,7 +7179,7 @@ function BossAndMinigames.Init(ctx)
 		end
 	end
 
-	-- B17: Safe Services.GetNPC lookup for DumbGuy
+	-- B17: Safe Services.GetNPC lookup for DumbGuy (姜儿) & Noro Derasu (每日限定鱼)
 	local function submitToDumbGuy(): boolean
 		local ev = Services.GetEvent("ChooseDialogueOption")
 		local npcRef = Services.GetNPC("Function.Dumb guy") or Services.GetNPC("Function.DumbGuy")
@@ -5756,25 +7192,483 @@ function BossAndMinigames.Init(ctx)
 		return true
 	end
 
-	local function switchToFirstSlot()
+	local function switchToHotbarSlot(slot: string)
 		local ev = Services.GetEvent("ToggleHotbar")
 		if not ev then
 			return
 		end
 		local ok = pcall(function()
-			ev:FireServer("1", nil)
+			ev:FireServer(slot, nil)
 		end)
 		if not ok then
 			pcall(function()
-				ev:InvokeServer("1", nil)
+				ev:InvokeServer(slot, nil)
 			end)
 		end
 	end
 
-	local function giveFishOneRound(): number
+	local function switchToFirstSlot()
+		switchToHotbarSlot("1")
+	end
+
+	-- ============================================================
+	-- Noro Derasu 每日限定鱼自动检测 / 查钓点 / 钓鱼 / 交鱼（每天 08:00 刷新）
+	-- ============================================================
+	local noroState = {
+		checkedDay = -1,
+		doneDay = -1,
+		targetFish = nil :: string?,
+		targetIsland = nil :: string?,
+		targetWeatherHint = nil :: string?,
+		teleportedKey = "",
+		lastQueryAt = 0,
+		lastWarnKey = "",
+	}
+
+	local function getBeijingRefreshDay(): number
+		-- 北京时间每日 08:00 = UTC 00:00，即 os.time() // 86400 翻天时刻
+		return math.floor(os.time() / 86400)
+	end
+
+	local function restoreNoroAutoCast()
+		-- 仅传送模式不擅自改写 AutoCast，保留空钩子兼容调用点
+	end
+
+	local function resetNoroSession(clearTarget: boolean?)
+		noroState.lastWarnKey = ""
+		noroState.teleportedKey = ""
+		if clearTarget then
+			noroState.checkedDay = -1
+			noroState.doneDay = -1
+			noroState.targetFish = nil
+			noroState.targetIsland = nil
+			noroState.targetWeatherHint = nil
+			noroState.lastQueryAt = 0
+		end
+	end
+
+	local function normFishName(s: string?): string
+		local raw = tostring(s or "")
+		local base = string.match(raw, "^([^|%(]+)") or raw
+		base = string.gsub(base, "^%s+", "")
+		base = string.gsub(base, "%s+$", "")
+		return string.lower(base)
+	end
+
+	local function getNoroRef(): any
+		return Services.GetNPC("Function.Noro Derasu")
+			or Services.GetNPC("Noro Derasu")
+			or (Workspace:FindFirstChild("NPC")
+				and Workspace.NPC:FindFirstChild("Function")
+				and Workspace.NPC.Function:FindFirstChild("Noro Derasu"))
+	end
+
+	local function teleportNearNPC(npcRef: any): boolean
+		local root = Services.GetRoot()
+		if not (root and npcRef) then
+			return false
+		end
+		local npcPos: Vector3? = nil
+		local hrp = npcRef:FindFirstChild("HumanoidRootPart")
+		if hrp and hrp:IsA("BasePart") then
+			npcPos = hrp.Position
+		elseif npcRef:IsA("Model") then
+			local ok, cf = pcall(function()
+				return npcRef:GetPivot()
+			end)
+			if ok and cf then
+				npcPos = cf.Position
+			end
+		end
+		if not npcPos then
+			return false
+		end
+		if (root.Position - npcPos).Magnitude > 10 then
+			root.CFrame = CFrame.new(npcPos + Vector3.new(0, 1.5, 3), npcPos)
+			task.wait(0.25)
+		end
+		return true
+	end
+
+	local function closeNoroDialogue(noroRef: any)
+		local chooseEv = Services.GetEvent("ChooseDialogueOption")
+		if chooseEv and noroRef then
+			pcall(function()
+				chooseEv:FireServer("Noro Derasu", 3, "Close", { noroRef })
+			end)
+		end
+		pcall(function()
+			local pg = Services.GetPlayerGui()
+			local dlg = pg and pg:FindFirstChild("MainGui")
+				and pg.MainGui:FindFirstChild("Menu")
+				and pg.MainGui.Menu:FindFirstChild("Dialogue")
+			if dlg and dlg:IsA("GuiObject") then
+				dlg.Visible = false
+			end
+		end)
+	end
+
+	-- 查官方 FishingAreaRarity 与 Info.Inventory[fishName].Description，解析鱼所在岛屿与天气提示
+	local function resolveFishSpot(fishName: string): (string?, string?)
+		local rs = Services.Get("ReplicatedStorage")
+		local info = rs and rs:FindFirstChild("Info")
+		local enToCn: { [string]: string } = {}
+		for cn, en in pairs(FishCatalog.ISLAND_EN) do
+			enToCn[string.lower(en)] = cn
+		end
+
+		local targetLow = normFishName(fishName)
+		local foundCnIsland: string? = nil
+		local weatherHint: string? = nil
+
+		-- 1) 先查 FishingAreaRarity 的 13 个岛屿表
+		local farMod = info and info:FindFirstChild("FishingAreaRarity")
+		if farMod and farMod:IsA("ModuleScript") then
+			local ok, far = pcall(require, farMod)
+			if ok and type(far) == "table" then
+				for areaName, fishTbl in pairs(far) do
+					local cnIsl = enToCn[string.lower(tostring(areaName))]
+					if cnIsl and type(fishTbl) == "table" then
+						for k, v in pairs(fishTbl) do
+							if normFishName(tostring(k)) == targetLow or (type(v) == "string" and normFishName(v) == targetLow) then
+								foundCnIsland = cnIsl
+								break
+							end
+						end
+					end
+					if foundCnIsland then
+						break
+					end
+				end
+			end
+		end
+
+		-- 2) 查 Info.Inventory[fishName].Description（处理 Secret Boss / 特殊天气鱼如 Mirage Lanternfish）
+		local invFolder = info and info:FindFirstChild("Inventory")
+		local fishMod = invFolder and invFolder:FindFirstChild(fishName)
+		if not fishMod and invFolder then
+			for _, m in ipairs(invFolder:GetChildren()) do
+				if normFishName(m.Name) == targetLow then
+					fishMod = m
+					break
+				end
+			end
+		end
+		if fishMod and fishMod:IsA("ModuleScript") then
+			local ok, fInfo = pcall(require, fishMod)
+			if ok and type(fInfo) == "table" and type(fInfo.Description) == "string" and fInfo.Description ~= "" then
+				local descLow = string.lower(fInfo.Description)
+				if not foundCnIsland then
+					for enLow, cnIsl in pairs(enToCn) do
+						local stem = string.gsub(enLow, "%s+isle$", "")
+						if string.find(descLow, enLow, 1, true) or (stem ~= "" and string.find(descLow, stem, 1, true)) then
+							foundCnIsland = cnIsl
+							break
+						end
+					end
+				end
+				for _, w in ipairs(FishCatalog.WEATHER_LIST) do
+					if string.find(descLow, string.lower(w.key), 1, true) then
+						weatherHint = FishCatalog.WEATHER_CN_LABEL[w.key] or w.key
+						break
+					end
+				end
+			end
+		end
+
+		return foundCnIsland, weatherHint
+	end
+
+	-- 在未收藏背包或快捷栏中收集所有匹配指定鱼种的条目
+	local function collectOwnedTargetFish(targetFish: string): { { id: string, slot: string? } }
+		local targetLow = normFishName(targetFish)
+		local out: { { id: string, slot: string? } } = {}
+		local seen: { [string]: boolean } = {}
+
+		-- 1) 先看快捷栏里是否已经拿着目标鱼
+		local pData = Services.GetPlayerData()
+		local hotbar = pData and pData:FindFirstChild("Hotbar")
+		if hotbar then
+			for _, slotObj in ipairs(hotbar:GetChildren()) do
+				if slotObj:IsA("StringValue") and slotObj.Value ~= "" then
+					if normFishName(slotObj.Value) == targetLow then
+						seen[slotObj.Value] = true
+						table.insert(out, { id = slotObj.Value, slot = slotObj.Name })
+					end
+				end
+			end
+		end
+
+		-- 2) 再查背包 UI 中未收藏的匹配鱼
+		local cache = scanInventory(true)
+		for _, entry in ipairs(cache.items) do
+			local frameName = entry.frame and entry.frame.Name or ""
+			if not seen[entry.id] and (normFishName(entry.id) == targetLow or normFishName(frameName) == targetLow) then
+				seen[entry.id] = true
+				table.insert(out, { id = entry.id, slot = nil })
+			end
+		end
+
+		return out
+	end
+
+	-- 与 Noro Derasu 对话获取今日限定鱼
+	local function queryNoroTargetFish(): boolean
+		local noroRef = getNoroRef()
+		if not noroRef then
+			UI.ShowNotification("Noro Derasu", "未找到 NPC（Noro Derasu）。", "WARN", 4)
+			return false
+		end
+		local prompt = noroRef:FindFirstChildWhichIsA("ProximityPrompt", true)
+		if not prompt then
+			UI.ShowNotification("Noro Derasu", "未找到 Noro Derasu 对话交互点。", "WARN", 4)
+			return false
+		end
+
+		teleportNearNPC(noroRef)
+
+		local capturedText: string? = nil
+		local startEv = Services.GetEvent("StartDialogue")
+		local conn: RBXScriptConnection? = nil
+		if startEv and startEv:IsA("RemoteEvent") then
+			conn = startEv.OnClientEvent:Connect(function(npcName: any, _npcModel: any, payload: any)
+				if tostring(npcName) == "Noro Derasu" and type(payload) == "table" and type(payload[1]) == "string" then
+					capturedText = payload[1]
+				end
+			end)
+		end
+
+		if type(fireproximityprompt) == "function" then
+			pcall(fireproximityprompt, prompt)
+		else
+			pcall(function()
+				prompt:InputHoldBegin()
+				task.wait(0.1)
+				prompt:InputHoldEnd()
+			end)
+		end
+
+		local deadline = os.clock() + 2.5
+		while not capturedText and os.clock() < deadline do
+			pcall(function()
+				local pg = Services.GetPlayerGui()
+				local dlg = pg and pg:FindFirstChild("MainGui")
+					and pg.MainGui:FindFirstChild("Menu")
+					and pg.MainGui.Menu:FindFirstChild("Dialogue")
+				if dlg and dlg.Visible then
+					local title = dlg:FindFirstChild("Title")
+					local body = dlg:FindFirstChild("Dialog")
+					if title and body and tostring(title.Text) == "Noro Derasu" and tostring(body.Text) ~= "" then
+						capturedText = tostring(body.Text)
+					end
+				end
+			end)
+			if capturedText then
+				break
+			end
+			task.wait(0.08)
+		end
+
+		if conn then
+			conn:Disconnect()
+			conn = nil
+		end
+		closeNoroDialogue(noroRef)
+
+		if not capturedText or capturedText == "" then
+			return false
+		end
+
+		local today = getBeijingRefreshDay()
+		noroState.checkedDay = today
+		noroState.lastQueryAt = os.clock()
+
+		local fishName = string.match(capturedText, '"([^"]+)"') or string.match(capturedText, "“([^”]+)”")
+		if fishName and fishName ~= "" then
+			noroState.targetFish = fishName
+			noroState.doneDay = -1
+			local isl, wHint = resolveFishSpot(fishName)
+			noroState.targetIsland = isl
+			noroState.targetWeatherHint = wHint
+			local cnName = FishCatalog.EN_TO_CN_FISH[fishName]
+			local displayFish = cnName and (fishName .. "（" .. cnName .. "）") or fishName
+			local locStr = isl and ("钓点：" .. isl .. (wHint and (" / " .. wHint) or "")) or "钓点未知"
+			UI.ShowNotification("Noro Derasu 今日目标鱼", displayFish .. " | " .. locStr, "INFO", 5)
+			return true
+		end
+
+		local lowText = string.lower(capturedText)
+		if string.find(lowText, "already", 1, true)
+			or string.find(lowText, "tomorrow", 1, true)
+			or string.find(lowText, "come back", 1, true)
+			or string.find(lowText, "done", 1, true)
+		then
+			noroState.targetFish = nil
+			noroState.doneDay = today
+			restoreNoroAutoCast()
+			UI.ShowNotification("Noro Derasu", "今日限定鱼已交付完成，明天 08:00 自动刷新。", "SUCCESS", 5)
+			return true
+		end
+
+		UI.ShowNotification("Noro Derasu", "未能识别今日目标鱼：" .. capturedText, "WARN", 5)
+		return false
+	end
+
+	local function giveSpecificFishToNoro(fishId: string, existingSlot: string?): boolean
+		local noroRef = getNoroRef()
+		local chooseEv = Services.GetEvent("ChooseDialogueOption")
+		local moveEv = Services.GetEvent("MoveItems")
+		if not (noroRef and chooseEv) then
+			return false
+		end
+
+		restoreNoroAutoCast()
+		teleportNearNPC(noroRef)
+
+		local targetSlot = existingSlot or "4"
+		if not existingSlot then
+			if not moveEv then
+				return false
+			end
+			pcall(function()
+				moveEv:FireServer("Inventory", fishId, targetSlot)
+			end)
+			task.wait(0.18)
+		end
+
+		switchToHotbarSlot(targetSlot)
+		task.wait(0.18)
+
+		pcall(function()
+			chooseEv:FireServer("Noro Derasu", 1, "GiveFish", { noroRef })
+		end)
+		task.wait(0.25)
+		switchToFirstSlot()
+		return true
+	end
+
+	local function runNoroDerasuRound(): number
 		if Config.Get("AutoGiveFishToDumbGuy") ~= true then
+			restoreNoroAutoCast()
 			return 0
 		end
+
+		local today = getBeijingRefreshDay()
+		-- 每天北京时间 08:00 跨天自动重新查看今日收什么鱼
+		if noroState.checkedDay ~= today then
+			resetNoroSession(true)
+			if not queryNoroTargetFish() then
+				return 0
+			end
+		end
+
+		if noroState.doneDay == today then
+			restoreNoroAutoCast()
+			return 0
+		end
+
+		local targetFish = noroState.targetFish
+		if not targetFish or targetFish == "" then
+			if (os.clock() - noroState.lastQueryAt) >= 8 then
+				queryNoroTargetFish()
+			end
+			return 0
+		end
+
+		-- 检查背包/快捷栏中今日目标鱼数量是否达到设定数量
+		local minCount = math.max(1, tonumber(Config.Get("GiveFishMinCount")) or 100)
+		local ownedList = collectOwnedTargetFish(targetFish)
+		if #ownedList >= minCount then
+			local given = 0
+			local guard = 0
+			while UI.IsRunning()
+				and Config.Get("AutoGiveFishToDumbGuy") == true
+				and tostring(Config.Get("GiveFishNPC") or "姜儿") == "Noro Derasu"
+			do
+				guard += 1
+				if guard > 800 then
+					break
+				end
+				local curList = collectOwnedTargetFish(targetFish)
+				if #curList == 0 then
+					break
+				end
+				local item = curList[1]
+				if giveSpecificFishToNoro(item.id, item.slot) then
+					given += 1
+				else
+					break
+				end
+				task.wait(0.15)
+			end
+			if given > 0 then
+				noroState.lastWarnKey = ""
+				UI.ShowNotification("Noro Derasu", ("已交付 %d 条 %s"):format(given, targetFish), "SUCCESS", 4)
+				task.wait(0.5)
+				queryNoroTargetFish()
+				return given
+			end
+			return 0
+		end
+
+		-- 目标鱼数量未达标 -> 查所在岛屿并传送一次到对应岛的岸边钓点（不擅自开自动抛竿，避免在陆地空甩）
+		local cnIsland = noroState.targetIsland
+		if not cnIsland then
+			cnIsland, noroState.targetWeatherHint = resolveFishSpot(targetFish)
+			noroState.targetIsland = cnIsland
+		end
+
+		local spotCF = cnIsland and FishCatalog.GetIslandCFrame(cnIsland) or nil
+		if not spotCF then
+			local warnKey = "nospot:" .. targetFish
+			if noroState.lastWarnKey ~= warnKey then
+				noroState.lastWarnKey = warnKey
+				UI.ShowNotification("Noro Derasu", "未找到 " .. targetFish .. " 的对应岛屿钓点，请手动前往。", "WARN", 5)
+			end
+			return 0
+		end
+
+		local tpKey = tostring(today) .. ":" .. targetFish
+		if noroState.teleportedKey ~= tpKey then
+			local root = Services.GetRoot()
+			if root then
+				local hum = Services.GetHumanoid()
+				pcall(function()
+					if hum and hum.Sit then
+						hum.Sit = false
+					end
+					root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+					root.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+					root.CFrame = spotCF
+				end)
+				noroState.teleportedKey = tpKey
+				local wStr = noroState.targetWeatherHint and ("（需天气：" .. noroState.targetWeatherHint .. "）") or ""
+				UI.ShowNotification(
+					"Noro Derasu 自动传送",
+					("%s 库存 %d/%d，已传送到%s水边钓点%s，凑够数量将自动回交"):format(targetFish, #ownedList, minCount, cnIsland, wStr),
+					"INFO",
+					5
+				)
+			end
+		end
+
+		return 0
+	end
+
+	local function giveFishOneRound(): number
+		if Config.Get("AutoGiveFishToDumbGuy") ~= true then
+			restoreNoroAutoCast()
+			return 0
+		end
+
+		local npcChoice = tostring(Config.Get("GiveFishNPC") or "姜儿")
+		if npcChoice == "Noro Derasu" then
+			return runNoroDerasuRound()
+		end
+
+		-- 切回姜儿时确保释放 Noro 临时自动钓鱼状态
+		restoreNoroAutoCast()
+
 		local fishCount = scanInventory(false).fishCount
 		if fishCount < (tonumber(Config.Get("GiveFishMinCount")) or 100) then
 			return -2
@@ -5788,7 +7682,7 @@ function BossAndMinigames.Init(ctx)
 		local emptyMoves = 0
 		local delaySec = tonumber(Config.Get("GiveFishDelay")) or 0.06
 
-		while UI.IsRunning() and Config.Get("AutoGiveFishToDumbGuy") == true do
+		while UI.IsRunning() and Config.Get("AutoGiveFishToDumbGuy") == true and tostring(Config.Get("GiveFishNPC") or "姜儿") == "姜儿" do
 			guard = guard + 1
 			if guard > 500 then
 				break
@@ -5828,18 +7722,41 @@ function BossAndMinigames.Init(ctx)
 		return totalMoved
 	end
 
-	UI.CreateToggle(invAutoCard, "自动把鱼给傻子", "收藏不会给", Config.Get("AutoGiveFishToDumbGuy"), function(v)
+	UI.CreateToggle(invAutoCard, "自动把鱼给NPC", "姜儿交未收藏鱼；Noro Derasu 查每日目标鱼，够数量自动交，不够自动传送去对应岛钓鱼", Config.Get("AutoGiveFishToDumbGuy"), function(v)
 		Config.Set("AutoGiveFishToDumbGuy", v, true)
+		if v then
+			if tostring(Config.Get("GiveFishNPC") or "姜儿") == "Noro Derasu" then
+				resetNoroSession(true)
+			end
+			lastGiveFishTime = 0
+		else
+			restoreNoroAutoCast()
+		end
 	end, nil, "AutoGiveFishToDumbGuy")
+
+	UI.CreateDropdown(
+		invAutoCard,
+		"选NPC",
+		"姜儿（普通鱼）或 Noro Derasu（每日限定鱼）",
+		{ "姜儿", "Noro Derasu" },
+		Config.Get("GiveFishNPC") or "姜儿",
+		function(v)
+			Config.Set("GiveFishNPC", v, true)
+			resetNoroSession(true)
+		end,
+		nil,
+		"GiveFishNPC"
+	)
 
 	local minCountDropdown = UI.CreateDropdown(
 		invAutoCard,
-		"触发数量",
-		"背包鱼数量达到此值才运行",
+		"数量",
+		"达到此数量才交付（姜儿和 Noro Derasu 均生效）",
 		{ "1", "100", "200", "300", "400", "500", "600", "700" },
 		tostring(Config.Get("GiveFishMinCount") or 100),
 		function(v)
 			Config.Set("GiveFishMinCount", tonumber(v) or 100, true)
+			noroState.lastWarnKey = ""
 		end
 	)
 	Janitor:AddCleanup(Config.RegisterSync("GiveFishMinCount", function(v)
@@ -5868,20 +7785,31 @@ function BossAndMinigames.Init(ctx)
 		Config.Set("AutoCraftBait", v, true)
 	end, nil, "AutoCraftBait")
 
-	UI.CreateDropdown(baitCard, "购买目标", "从八长购买的鱼饵", FishCatalog.BUY_BAITS, Config.Get("BuyBaitName"), function(v)
+	local resetAutoBuyBaitNotice: (() -> ())? = nil
+
+	UI.CreateDropdown(baitCard, "购买目标", "选择要自动购买的鱼饵", FishCatalog.BUY_BAITS, Config.Get("BuyBaitName"), function(v)
 		Config.Set("BuyBaitName", v, true)
+		if resetAutoBuyBaitNotice then
+			resetAutoBuyBaitNotice()
+		end
 	end, nil, "BuyBaitName")
 
-	UI.CreateSlider(baitCard, "购买数量", "每次购买的数量", 1, 50, Config.Get("BuyBaitAmount"), false, "", function(v)
+	UI.CreateSlider(baitCard, "购买数量", "每次购买的数量（钱不够整批时按余额买）", 1, 100, Config.Get("BuyBaitAmount"), false, "", function(v)
 		Config.Set("BuyBaitAmount", v, true)
 	end, nil, "BuyBaitAmount")
 
-	UI.CreateSlider(baitCard, "库存阈值", "库存低于此值时购买", 5, 50, Config.Get("BuyBaitThreshold"), false, "", function(v)
+	UI.CreateSlider(baitCard, "库存阈值", "库存低于此值自动补货（0=不限库存一直买）", 0, 500, Config.Get("BuyBaitThreshold"), false, "", function(v)
 		Config.Set("BuyBaitThreshold", v, true)
+		if resetAutoBuyBaitNotice then
+			resetAutoBuyBaitNotice()
+		end
 	end, nil, "BuyBaitThreshold")
 
-	UI.CreateToggle(baitCard, "自动购买鱼饵", "库存低时自动补货鱼饵", Config.Get("AutoBuyBait"), function(v)
+	UI.CreateToggle(baitCard, "自动购买鱼饵", "自动补货选中鱼饵，余额不足整批会自动按单价买", Config.Get("AutoBuyBait"), function(v)
 		Config.Set("AutoBuyBait", v, true)
+		if v and resetAutoBuyBaitNotice then
+			resetAutoBuyBaitNotice()
+		end
 	end, nil, "AutoBuyBait")
 
 	-- ============================================================
@@ -6097,18 +8025,40 @@ function BossAndMinigames.Init(ctx)
 		end)
 	end
 
+	local playerChatConns: { [any]: any } = {}
+	local function bindPlayerChat(plr: any)
+		if not plr or playerChatConns[plr] then
+			return
+		end
+		pcall(function()
+			playerChatConns[plr] = plr.Chatted:Connect(handleArrivalMsg)
+		end)
+	end
 	if Players then
 		for _, plr in ipairs(Players:GetPlayers()) do
-			pcall(function()
-				Janitor:AddConnection(plr.Chatted:Connect(handleArrivalMsg))
-			end)
+			bindPlayerChat(plr)
 		end
-		Janitor:AddConnection(Players.PlayerAdded:Connect(function(plr)
-			pcall(function()
-				Janitor:AddConnection(plr.Chatted:Connect(handleArrivalMsg))
-			end)
-		end))
+		Janitor:AddConnection(Players.PlayerAdded:Connect(bindPlayerChat))
+		if Players.PlayerRemoving then
+			Janitor:AddConnection(Players.PlayerRemoving:Connect(function(plr)
+				local conn = playerChatConns[plr]
+				if conn then
+					pcall(function()
+						conn:Disconnect()
+					end)
+					playerChatConns[plr] = nil
+				end
+			end))
+		end
 	end
+	Janitor:AddCleanup(function()
+		for plr, conn in pairs(playerChatConns) do
+			pcall(function()
+				conn:Disconnect()
+			end)
+			playerChatConns[plr] = nil
+		end
+	end)
 
 	local lastNpcScan = 0
 	if RunService then
@@ -6116,8 +8066,7 @@ function BossAndMinigames.Init(ctx)
 			if not UI.IsRunning() then
 				return
 			end
-			local tabGod = Tabs["服务器传送"]
-			if not (UI.MainFrame and UI.MainFrame.Visible and tabGod and tabGod.Visible) then
+			if not (UI.MainFrame and UI.MainFrame.Visible and tabTeleports and tabTeleports.Visible) then
 				return
 			end
 			local now = tick()
@@ -6142,34 +8091,116 @@ function BossAndMinigames.Init(ctx)
 	srvCard.LayoutOrder = 51
 
 	local lastTpTarget: any = nil
-	UI.CreateButton(srvCard, "传送到随机玩家", "直接传送到另一个玩家", "传送", function()
+	local RANDOM_PLAYER_OPT = "随机玩家"
+	local playerOptMap: { [string]: any } = {}
+	local selectedPlayerOpt: string = tostring(Config.Get("TeleportPlayerTarget") or RANDOM_PLAYER_OPT)
+
+	local function buildPlayerTpOptions(): { string }
+		table.clear(playerOptMap)
+		local opts = { RANDOM_PLAYER_OPT }
+		if Players then
+			local lp = Services.GetLocalPlayer()
+			for _, p in ipairs(Players:GetPlayers()) do
+				if p ~= lp then
+					local label = (p.DisplayName and p.DisplayName ~= "" and p.DisplayName ~= p.Name)
+						and (p.DisplayName .. " (@" .. p.Name .. ")")
+						or p.Name
+					playerOptMap[label] = p
+					table.insert(opts, label)
+				end
+			end
+		end
+		return opts
+	end
+
+	local initialPlayerOpts = buildPlayerTpOptions()
+	if selectedPlayerOpt ~= RANDOM_PLAYER_OPT and not playerOptMap[selectedPlayerOpt] then
+		selectedPlayerOpt = RANDOM_PLAYER_OPT
+	end
+
+	local playerTpDropdown = UI.CreateDropdown(
+		srvCard,
+		"传送目标玩家",
+		"选择要传送的玩家，或保持随机玩家",
+		initialPlayerOpts,
+		selectedPlayerOpt,
+		function(v)
+			selectedPlayerOpt = tostring(v or RANDOM_PLAYER_OPT)
+			Config.Set("TeleportPlayerTarget", selectedPlayerOpt, true)
+		end,
+		nil,
+		"TeleportPlayerTarget"
+	)
+
+	local function refreshPlayerTpDropdown()
+		local opts = buildPlayerTpOptions()
+		if selectedPlayerOpt ~= RANDOM_PLAYER_OPT and not playerOptMap[selectedPlayerOpt] then
+			selectedPlayerOpt = RANDOM_PLAYER_OPT
+			Config.Set("TeleportPlayerTarget", RANDOM_PLAYER_OPT, true)
+			if playerTpDropdown and type(playerTpDropdown.Set) == "function" then
+				playerTpDropdown.Set(RANDOM_PLAYER_OPT, true)
+			end
+		end
+		if playerTpDropdown and type(playerTpDropdown.SetOptions) == "function" then
+			playerTpDropdown.SetOptions(opts)
+		end
+	end
+
+	if Players then
+		Janitor:AddConnection(Players.PlayerAdded:Connect(function()
+			task.defer(refreshPlayerTpDropdown)
+		end))
+		if Players.PlayerRemoving then
+			Janitor:AddConnection(Players.PlayerRemoving:Connect(function()
+				task.defer(refreshPlayerTpDropdown)
+			end))
+		end
+	end
+
+	UI.CreateButton(srvCard, "传送到玩家", "传送到上方选中的玩家，选随机玩家则随机传送", "传送", function()
 		if not Players then
 			return
 		end
+		refreshPlayerTpDropdown()
 		local lp = Services.GetLocalPlayer()
-		local targets = {}
-		for _, p in ipairs(Players:GetPlayers()) do
-			if p ~= lp and p.Character and p.Character:FindFirstChild("HumanoidRootPart") then
-				table.insert(targets, p)
+		local selected: any = nil
+
+		if selectedPlayerOpt ~= RANDOM_PLAYER_OPT then
+			local picked = playerOptMap[selectedPlayerOpt]
+			if picked and picked.Parent == Players then
+				selected = picked
+			else
+				UI.ShowNotification("玩家传送", "目标玩家已离开，请重新选择。", "WARN")
+				return
 			end
-		end
-		if #targets == 0 then
-			UI.ShowNotification("玩家传送", "未找到其他玩家。", "WARN")
-			return
-		end
-		local pool = {}
-		for _, p in ipairs(targets) do
-			if not (#targets > 1 and p == lastTpTarget) then
-				table.insert(pool, p)
+		else
+			local targets = {}
+			for _, p in ipairs(Players:GetPlayers()) do
+				if p ~= lp and p.Character and p.Character:FindFirstChild("HumanoidRootPart") then
+					table.insert(targets, p)
+				end
 			end
+			if #targets == 0 then
+				UI.ShowNotification("玩家传送", "未找到其他玩家。", "WARN")
+				return
+			end
+			local pool = {}
+			for _, p in ipairs(targets) do
+				if not (#targets > 1 and p == lastTpTarget) then
+					table.insert(pool, p)
+				end
+			end
+			selected = (#pool > 0 and pool[math.random(1, #pool)]) or targets[math.random(1, #targets)]
 		end
-		local selected = (#pool > 0 and pool[math.random(1, #pool)]) or targets[math.random(1, #targets)]
+
 		lastTpTarget = selected
 		local root = Services.GetRoot()
-		local selRoot = selected.Character and selected.Character:FindFirstChild("HumanoidRootPart")
+		local selRoot = selected and selected.Character and selected.Character:FindFirstChild("HumanoidRootPart")
 		if root and selRoot then
 			root.CFrame = selRoot.CFrame + Vector3.new(0, 2, 3)
-			UI.ShowNotification("玩家传送", "已传送到 " .. selected.DisplayName, "SUCCESS")
+			UI.ShowNotification("玩家传送", "已传送到 " .. (selected.DisplayName or selected.Name), "SUCCESS")
+		else
+			UI.ShowNotification("玩家传送", "目标玩家角色尚未加载完成。", "WARN")
 		end
 	end)
 
@@ -6190,6 +8221,24 @@ function BossAndMinigames.Init(ctx)
 		local lastClick = 0
 		local lastDx: number? = nil
 		local lastV: number? = nil
+		local lastMoveAt = 0
+		local lastBarX: number? = nil
+		local lastMoveDx: number? = nil
+
+		local function resetMotionSamples()
+			sCnt = 0
+			sHead = 0
+			lastDx = nil
+			lastV = nil
+			armed = true
+		end
+
+		local function resetAllEnzoState()
+			resetMotionSamples()
+			lastMoveAt = 0
+			lastBarX = nil
+			lastMoveDx = nil
+		end
 
 		local fishingRef: any = nil
 		local bossBarRef: any = nil
@@ -6206,13 +8255,26 @@ function BossAndMinigames.Init(ctx)
 		end
 		resolveUI()
 
+		local function isEnzoAutoOn(): boolean
+			return Config.Get("AutoAllBossGames") == true or Config.Get("AutoEnzoMinigame") == true
+		end
+
 		local function clickMouse(): boolean
+			if not UI.IsRunning() or not isEnzoAutoOn() then
+				return false
+			end
+			if enzoSim ~= nil and enzoSim.IsActive() then
+				return enzoSim.TriggerClick()
+			end
 			return Compat.SendMouseClick(2, 2, 0)
 		end
 
 		if RunService then
 			Janitor:AddConnection(RunService.Heartbeat:Connect(function()
-				if not UI.IsRunning() or Config.Get("AutoEnzoMinigame") ~= true then
+				if not UI.IsRunning() or not isEnzoAutoOn() then
+					if sCnt > 0 or lastDx ~= nil or lastBarX ~= nil then
+						resetAllEnzoState()
+					end
 					return
 				end
 
@@ -6223,23 +8285,48 @@ function BossAndMinigames.Init(ctx)
 				then
 					resolveUI()
 					if not (fishingRef and bossBarRef and hitBoxRef and barObjRef) then
+						resetAllEnzoState()
 						return
 					end
 				end
 
-				if not bossBarRef.Visible or not hitBoxRef.Visible or not barObjRef.Visible then
+				local pg = Services.GetPlayerGui()
+				if not pg
+					or not fishingRef.Visible
+					or not bossBarRef.Visible
+					or not hitBoxRef.Visible
+					or not barObjRef.Visible
+					or not isGuiActuallyVisible(hitBoxRef, pg)
+					or not isGuiActuallyVisible(barObjRef, pg)
+				then
+					resetAllEnzoState()
 					return
 				end
 
 				local hw = hitBoxRef.AbsoluteSize.X
 				if hw < 2 then
+					resetAllEnzoState()
 					return
 				end
+				local barX = barObjRef.AbsolutePosition.X
 				local hcx = hitBoxRef.AbsolutePosition.X + hw * 0.5
-				local bcx = barObjRef.AbsolutePosition.X + barObjRef.AbsoluteSize.X * 0.5
+				local bcx = barX + barObjRef.AbsoluteSize.X * 0.5
 				local dx = bcx - hcx
 				local halfWin = hw * WIN
 				local t = os.clock()
+
+				if lastBarX == nil then
+					lastBarX = barX
+					lastMoveDx = dx
+					lastMoveAt = t
+				elseif math.abs(barX - lastBarX) > 0.25 or (lastMoveDx ~= nil and math.abs(dx - lastMoveDx) > 0.25) then
+					lastBarX = barX
+					lastMoveDx = dx
+					lastMoveAt = t
+				elseif (t - lastMoveAt) > 0.45 then
+					resetMotionSamples()
+					return
+				end
 
 				sHead = sHead % N + 1
 				sT[sHead] = t
@@ -6333,149 +8420,6 @@ function BossAndMinigames.Init(ctx)
 			end))
 		end
 
-		local testBusy = false
-		local finishTest: (() -> ())? = nil
-
-		local function testMinigame(seconds: number?)
-			if testBusy then
-				if finishTest then
-					pcall(finishTest)
-				end
-				return
-			end
-			resolveUI()
-			if not (fishingRef and bossBarRef and hitBoxRef and barObjRef) then
-				UI.ShowNotification("测试恩佐", "找不到 BossFightBar，进一次 Boss 战之后再试。", "WARN", 4)
-				return
-			end
-
-			testBusy = true
-			local dur = seconds or 12
-			local wasAuto = (Config.Get("AutoEnzoMinigame") == true)
-			if not wasAuto then
-				Config.Set("AutoEnzoMinigame", true, true)
-				UI.ShowNotification("测试恩佐", "已顺手打开「自动恩佐小游戏」开关。", "INFO", 3)
-			end
-
-			local savedFishingVis = fishingRef.Visible
-			local savedVis: { [any]: boolean } = {}
-			for _, c in ipairs(fishingRef:GetChildren()) do
-				if c:IsA("GuiObject") then
-					savedVis[c] = c.Visible
-				end
-			end
-			fishingRef.Visible = true
-			for c in pairs(savedVis) do
-				c.Visible = (c == bossBarRef)
-			end
-			bossBarRef.Visible = true
-			hitBoxRef.Visible = true
-			barObjRef.Visible = true
-			hitBoxRef.Position = UDim2.new(0.5, 0, 0.5, 0)
-			barObjRef.Position = UDim2.new(0.5, 0, 0.5, 0)
-
-			local stat = { clicks = 0, hits = 0, dqs = {}, trace = {}, running = true }
-			genv.HW_EnzoStat = stat
-
-			local t0 = os.clock()
-			local sweepConn = RunService and RunService.Heartbeat:Connect(function()
-				local el = os.clock() - t0
-				local rawPeriod = tonumber(genv.HW_EnzoTestPeriod) or 1.1
-				local period = math.max(1e-4, rawPeriod)
-				local raw = (el % period) / period
-				local k = raw <= 0.5 and (raw * 2) or (2 - raw * 2)
-				pcall(function()
-					barObjRef.Position = UDim2.new(k, 0, 0.5, 0)
-				end)
-			end)
-			local judgeConn = UserInputService and UserInputService.InputBegan:Connect(function(input)
-				local ut = input.UserInputType
-				if ut ~= Enum.UserInputType.Touch and ut ~= Enum.UserInputType.MouseButton1 then
-					return
-				end
-				local ok, d = pcall(function()
-					local hcx = hitBoxRef.AbsolutePosition.X + hitBoxRef.AbsoluteSize.X * 0.5
-					local bcx = barObjRef.AbsolutePosition.X + barObjRef.AbsoluteSize.X * 0.5
-					return math.abs(bcx - hcx)
-				end)
-				if not ok then
-					return
-				end
-				local half = math.max(1e-4, hitBoxRef.AbsoluteSize.X * 0.5)
-				local hit = d <= half
-				stat.clicks = stat.clicks + 1
-				if hit then
-					stat.hits = stat.hits + 1
-				end
-				if #stat.dqs < 60 then
-					table.insert(stat.dqs, math.floor(d * 10) / 10)
-				end
-				if #stat.trace < 40 then
-					local fr = genv.HW_EnzoFire
-					table.insert(stat.trace, {
-						d = math.floor(d * 10) / 10,
-						fireDx = fr and math.floor(fr.dx * 10) / 10 or nil,
-						v = fr and math.floor(fr.v) or nil,
-					})
-				end
-				UI.ShowNotification(
-					"测试恩佐",
-					string.format("第 %d 次：偏差 %.1f px（窗口±%.1f）→ %s", stat.clicks, d, half, hit and "命中" or "未中"),
-					hit and "SUCCESS" or "WARN",
-					2
-				)
-				if stat.clicks % 2 == 0 and genv.HW_EnzoTestMove then
-					pcall(function()
-						hitBoxRef.Position = UDim2.new(0.2 + math.random() * 0.6, 0, 0.5, 0)
-					end)
-				end
-			end)
-
-			local function stopTest()
-				if not testBusy then
-					return
-				end
-				testBusy = false
-				finishTest = nil
-				if sweepConn then
-					pcall(function()
-						sweepConn:Disconnect()
-					end)
-				end
-				if judgeConn then
-					pcall(function()
-						judgeConn:Disconnect()
-					end)
-				end
-				for c, v in pairs(savedVis) do
-					pcall(function()
-						c.Visible = v
-					end)
-				end
-				pcall(function()
-					bossBarRef.Visible = false
-					barObjRef.Position = UDim2.new(0.5, 0, 0.5, 0)
-					hitBoxRef.Position = UDim2.new(0.5, 0, 0.5, 0)
-					fishingRef.Visible = savedFishingVis
-				end)
-				Config.Set("AutoEnzoMinigame", wasAuto, true)
-				stat.running = false
-				UI.ShowNotification("测试恩佐", string.format("模拟结束：点击 %d 次，命中 %d 次", stat.clicks, stat.hits), "SUCCESS", 6)
-			end
-
-			finishTest = stopTest
-			task.delay(dur, stopTest)
-		end
-
-		genv.HW_EnzoTest = testMinigame
-		Janitor:AddCleanup(function()
-			if finishTest then
-				pcall(finishTest)
-			end
-			genv.HW_EnzoTest = nil
-			genv.HW_EnzoStat = nil
-			genv.HW_EnzoFire = nil
-		end)
 	end
 
 	-- ============================================================
@@ -6487,13 +8431,17 @@ function BossAndMinigames.Init(ctx)
 	}
 
 	local RHYTHM_LANES = {
-		{ name = "ProgressionA", keyCode = Enum.KeyCode.A },
-		{ name = "ProgressionS", keyCode = Enum.KeyCode.S },
-		{ name = "ProgressionD", keyCode = Enum.KeyCode.D },
+		{ lane = "A", name = "ProgressionA", keyCode = Enum.KeyCode.A },
+		{ lane = "S", name = "ProgressionS", keyCode = Enum.KeyCode.S },
+		{ lane = "D", name = "ProgressionD", keyCode = Enum.KeyCode.D },
 	}
 
+	local function isOctoAutoOn(): boolean
+		return Config.Get("AutoAllBossGames") == true or Config.Get("OctoAutoMinigame") == true
+	end
+
 	local function checkAndPlayRhythm()
-		if Config.Get("OctoAutoMinigame") ~= true then
+		if not isOctoAutoOn() then
 			return
 		end
 		local pg = Services.GetPlayerGui()
@@ -6502,7 +8450,10 @@ function BossAndMinigames.Init(ctx)
 		end
 
 		local rhythmGui = resolveRhythmGui(pg)
-		if not rhythmGui or not rhythmGui.Visible then
+		if not rhythmGui or not isGuiActuallyVisible(rhythmGui, pg) then
+			if next(rhythmState.hitNotes) ~= nil then
+				table.clear(rhythmState.hitNotes)
+			end
 			return
 		end
 
@@ -6517,7 +8468,7 @@ function BossAndMinigames.Init(ctx)
 		end
 
 		local useHumanizer = (Config.Get("RhythmHumanizer") == true)
-		local accuracy = tonumber(Config.Get("RhythmAccuracy")) or 100
+		local accuracy = 100
 
 		for _, laneData in ipairs(RHYTHM_LANES) do
 			local prog = rhythmGui:FindFirstChild(laneData.name)
@@ -6545,16 +8496,25 @@ function BossAndMinigames.Init(ctx)
 					if willHit then
 						local delaySec = useHumanizer and (math.random(10, 35) / 1000) or 0
 						task.delay(delaySec, function()
-							if not UI.IsRunning() then
+							if not UI.IsRunning() or not isOctoAutoOn() then
 								return
 							end
-							local acted = Compat.SendKey(laneData.keyCode, 0.02)
-							if not acted then
-								local rEv = Services.GetEvent("RhythmHit")
-								if rEv then
-									pcall(function()
-										rEv:FireServer("hit")
-									end)
+							local pgNow = Services.GetPlayerGui()
+							if not (pgNow and rhythmGui and isGuiActuallyVisible(rhythmGui, pgNow)) then
+								return
+							end
+							if octoSim ~= nil and octoSim.IsActive() then
+								-- Local simulation bridge: directly hit simulated note without sending real key/remote
+								octoSim.TryHit(laneData.lane)
+							else
+								local acted = Compat.SendKey(laneData.keyCode, 0.02)
+								if not acted then
+									local rEv = Services.GetEvent("RhythmHit")
+									if rEv then
+										pcall(function()
+											rEv:FireServer("hit")
+										end)
+									end
 								end
 							end
 						end)
@@ -6566,7 +8526,7 @@ function BossAndMinigames.Init(ctx)
 
 	if RunService then
 		Janitor:AddConnection(RunService.RenderStepped:Connect(function()
-			if not UI.IsRunning() or Config.Get("OctoAutoMinigame") ~= true then
+			if not UI.IsRunning() or not isOctoAutoOn() then
 				return
 			end
 			pcall(checkAndPlayRhythm)
@@ -6612,11 +8572,54 @@ function BossAndMinigames.Init(ctx)
 		return 0
 	end
 
+	local baitPriceCache: { [string]: number } = {}
+	local function getBaitUnitPrice(baitName: string): number
+		if baitPriceCache[baitName] ~= nil then
+			return baitPriceCache[baitName]
+		end
+		local price = 0
+		pcall(function()
+			local rs = Services.Get("ReplicatedStorage")
+			local info = rs and rs:FindFirstChild("Info")
+			local baitInfo = info and info:FindFirstChild("Bait")
+			local mod = baitInfo and baitInfo:FindFirstChild(baitName)
+			if mod and mod:IsA("ModuleScript") then
+				local tbl = require(mod)
+				if type(tbl) == "table" and tonumber(tbl.Price) then
+					price = tonumber(tbl.Price) or 0
+				end
+			end
+		end)
+		baitPriceCache[baitName] = price
+		return price
+	end
+
+	local warnedBaitReason = ""
+	resetAutoBuyBaitNotice = function()
+		lastBaitBuyTime = 0
+		warnedBaitReason = ""
+	end
+
+	local lastHeartbeatStep = 0
 	if RunService then
 		Janitor:AddConnection(RunService.Heartbeat:Connect(function()
 			if not UI.IsRunning() then
 				return
 			end
+			local anyActive = Config.Get("AutoTicketQuest") == true
+				or Config.Get("AutoCraftBait") == true
+				or Config.Get("AutoBuyBait") == true
+				or Config.Get("AutoGiveFishToDumbGuy") == true
+				or Config.Get("AutoFarmBoss") == true
+				or Config.Get("AutoFarmSecretBoss") == true
+			if not anyActive then
+				return
+			end
+			local nowGate = tick()
+			if (nowGate - lastHeartbeatStep) < 0.15 then
+				return
+			end
+			lastHeartbeatStep = nowGate
 			pcall(function()
 				local now = tick()
 				local pData = Services.GetPlayerData()
@@ -6647,21 +8650,57 @@ function BossAndMinigames.Init(ctx)
 					end
 				end
 
-				-- B04: AutoBuyBait checks inventory stock < BuyBaitThreshold
+				-- B04: AutoBuyBait checks inventory stock < BuyBaitThreshold (0 = unlimited) & adapts to Cash
 				if Config.Get("AutoBuyBait") == true then
 					local buyDelay = math.max(0.5, tonumber(Config.Get("BuyBaitDelay")) or 1.0)
 					if (now - lastBaitBuyTime) >= buyDelay then
 						local baitName = tostring(Config.Get("BuyBaitName") or "Ancestral Bait")
-						local threshold = tonumber(Config.Get("BuyBaitThreshold")) or 10
+						local threshold = math.floor(tonumber(Config.Get("BuyBaitThreshold")) or 0)
 						local stock = getBaitStock(pData, baitName)
-						if stock < threshold then
+						if threshold > 0 and stock >= threshold then
+							local reasonKey = "stock:" .. baitName .. ":" .. tostring(threshold)
+							if warnedBaitReason ~= reasonKey then
+								warnedBaitReason = reasonKey
+								UI.ShowNotification(
+									"自动购买鱼饵",
+									("%s 当前库存 %d ≥ 阈值 %d，调高阈值或设为 0 即可继续买。"):format(baitName, stock, threshold),
+									"INFO",
+									4
+								)
+							end
+						else
 							local buyEv = Services.GetEvent("BuyBait")
 							if buyEv then
-								lastBaitBuyTime = now
-								local buyAmount = tonumber(Config.Get("BuyBaitAmount")) or 5
-								pcall(function()
-									buyEv:FireServer(baitName, buyAmount)
-								end)
+								local wantAmount = math.max(1, math.floor(tonumber(Config.Get("BuyBaitAmount")) or 5))
+								local actualAmount = wantAmount
+								local unitPrice = getBaitUnitPrice(baitName)
+								local cashVal = pData and pData:FindFirstChild("Cash")
+								local cash = (cashVal and cashVal:IsA("ValueBase") and tonumber(cashVal.Value)) or nil
+								if unitPrice > 0 and cash ~= nil then
+									local affordable = math.floor(cash / unitPrice)
+									if affordable <= 0 then
+										local reasonKey = "cash:" .. baitName
+										if warnedBaitReason ~= reasonKey then
+											warnedBaitReason = reasonKey
+											UI.ShowNotification(
+												"自动购买鱼饵",
+												("金币不足（当前 %d，%s 单价 %d）。"):format(math.floor(cash), baitName, unitPrice),
+												"WARN",
+												4
+											)
+										end
+										actualAmount = 0
+									elseif affordable < actualAmount then
+										actualAmount = affordable
+									end
+								end
+								if actualAmount > 0 then
+									warnedBaitReason = ""
+									lastBaitBuyTime = now
+									pcall(function()
+										buyEv:FireServer(baitName, actualAmount)
+									end)
+								end
 							end
 						end
 					end
@@ -6960,7 +8999,9 @@ function Fishing.Init(ctx)
 			local fishNamePart = string.match(itemName, "^(.-)%s*|") or itemName
 			local favValue = item:FindFirstChild("Favorite")
 			local isFav = favValue and favValue.Value == true
-			local isFavSuffix = string.match(string.lower(itemName), "favorite%s*$") ~= nil
+			local lowerItemName = string.lower(itemName)
+			local isFavSuffix = string.match(lowerItemName, "favorite%s*$") ~= nil
+				or string.find(lowerItemName, "|%s*favorite") ~= nil
 			if not isFav and not isFavSuffix then
 				local isTarget = autoFav and (favMap[fishNamePart] == true)
 				local isMaterial = matFarm and (CRAFT_MATERIAL_FISH[fishNamePart] == true)
@@ -6991,15 +9032,16 @@ function Fishing.Init(ctx)
 		sellInFlight = true
 		lastSellTime = now
 
-		local newlyFavorited = runProtectSweep(true)
+		local okSweep, newlyRaw = pcall(runProtectSweep, true)
+		local newlyFavorited = (okSweep and type(newlyRaw) == "number") and newlyRaw or 0
 		if newlyFavorited > 0 then
 			-- B08: Wait 0.35s for server to process FavoriteItem before selling all
 			task.delay(0.35, function()
-				if UI.IsRunning() then
-					pcall(function()
+				pcall(function()
+					if UI.IsRunning() then
 						sellEv:FireServer("All")
-					end)
-				end
+					end
+				end)
 				sellInFlight = false
 			end)
 		else
@@ -7551,12 +9593,19 @@ function Fishing.Init(ctx)
 	local lastProgressionTime = 0
 	local lastSlamTime = 0
 	local lastChargeTime = 0
+	local lastFishingStep = 0
+	local lastWasMinigame = false
 
 	if RunService then
 		Janitor:AddConnection(RunService.Heartbeat:Connect(function()
 			if not UI.IsRunning() then
 				return
 			end
+			local gateNow = tick()
+			if (gateNow - lastFishingStep) < (lastWasMinigame and 0.04 or 0.08) then
+				return
+			end
+			lastFishingStep = gateNow
 			pcall(function()
 				local char = Services.GetCharacter()
 				local root = Services.GetRoot()
@@ -7565,7 +9614,7 @@ function Fishing.Init(ctx)
 					return
 				end
 
-				local now = tick()
+				local now = gateNow
 				local pg = Services.GetPlayerGui()
 				local pData = Services.GetPlayerData()
 
@@ -7575,11 +9624,17 @@ function Fishing.Init(ctx)
 				local isMinigame = (char:GetAttribute("Minigame") == true) or (fUI ~= nil and fUI.Visible == true)
 				local isCD = char:GetAttribute("CDForTheNextThrow") == true
 				local isSwimming = char:GetAttribute("Swimming") == true
+				lastWasMinigame = isMinigame
 
 				local smartCombo = Shared.SmartCombo
 				if smartCombo then
 					if isMinigame and not smartCombo.wasMinigame then
 						smartCombo.Reset()
+					elseif not isMinigame and smartCombo.wasMinigame then
+						smartCombo.Reset()
+						if type(smartCombo.ReleaseKeys) == "function" then
+							pcall(smartCombo.ReleaseKeys)
+						end
 					end
 					smartCombo.wasMinigame = isMinigame
 				end
@@ -9005,9 +11060,19 @@ local function buildSkinGallery(ctx, page)
 		return true
 	end
 
+	local activeBuildThread = nil
+
+	local function cancelBuildThread()
+		if activeBuildThread then
+			pcall(task.cancel, activeBuildThread)
+			activeBuildThread = nil
+		end
+	end
+
 	local function onGalleryVisibilityChanged()
 		buildToken = buildToken + 1
 		local myToken = buildToken
+		cancelBuildThread()
 		if not isGalleryOpen() then
 			destroyAllPreviews()
 			return
@@ -9017,11 +11082,11 @@ local function buildSkinGallery(ctx, page)
 		for i, item in ipairs(cellEntries) do
 			orderedSnapshot[i] = item
 		end
-		Janitor:AddThread(task.spawn(function()
+		activeBuildThread = task.spawn(function()
 			local missing = {}
 			for _, item in ipairs(orderedSnapshot) do
 				if myToken ~= buildToken or not isGalleryOpen() then
-					return
+					break
 				end
 				local okBuilt = false
 				pcall(function()
@@ -9043,7 +11108,7 @@ local function buildSkinGallery(ctx, page)
 				local stillMissing = {}
 				for _, item in ipairs(missing) do
 					if myToken ~= buildToken or not isGalleryOpen() then
-						return
+						break
 					end
 					local okBuilt = false
 					pcall(function()
@@ -9056,7 +11121,10 @@ local function buildSkinGallery(ctx, page)
 				end
 				missing = stillMissing
 			end
-		end))
+			if myToken == buildToken then
+				activeBuildThread = nil
+			end
+		end)
 	end
 
 	Janitor:AddConnection(page:GetPropertyChangedSignal("Visible"):Connect(onGalleryVisibilityChanged))
@@ -9065,6 +11133,7 @@ local function buildSkinGallery(ctx, page)
 	end
 	Janitor:AddCleanup(function()
 		buildToken = buildToken + 1
+		cancelBuildThread()
 		destroyAllPreviews()
 	end)
 
@@ -9613,6 +11682,7 @@ local function setupFakeDisplay(ctx, tabProfiles)
 	local Colors = Theme.Colors
 
 	local statLabelCache = {}
+	local fakeExpLabelCache = nil
 	local fakeRestoreRecords = {}
 	local fakeInputBoxes = {}
 	local fakeSaveVersion = 0
@@ -9735,15 +11805,19 @@ local function setupFakeDisplay(ctx, tabProfiles)
 				restoreFakeField("FakeExpBonus")
 				return
 			end
-			local mainGui = getMainGuiSafe()
-			if not mainGui then
-				return
+			local label = fakeExpLabelCache
+			if not (label and label.Parent) then
+				local mainGui = getMainGuiSafe()
+				if not mainGui then
+					return
+				end
+				local target = mainGui:FindFirstChild("EXP") or mainGui:GetChildren()[29]
+				if not target then
+					return
+				end
+				label = findFirstTextLabel(target)
+				fakeExpLabelCache = label
 			end
-			local target = mainGui:GetChildren()[29]
-			if not target then
-				return
-			end
-			local label = findFirstTextLabel(target)
 			if label then
 				local fakeText = buildExpText(label.Text, value)
 				rememberFakeOriginal("FakeExpBonus", label, fakeText)
@@ -9902,7 +11976,7 @@ local function setupFakeDisplay(ctx, tabProfiles)
 				end
 			end
 			if anyFake or next(fakeRestoreRecords) ~= nil then
-				task.wait(0.1)
+				task.wait(0.25)
 				pcall(applyFakeTexts)
 			else
 				task.wait(1.0)
@@ -9998,6 +12072,43 @@ function ProfilesAndMisc.Init(ctx)
 	local credCard = UI.CreateCardGroup(tabProfiles)
 	credCard.LayoutOrder = 21
 
+	local photoToken = 0
+	local function setAuthorPhotoVisible(vis: boolean)
+		pcall(function()
+			local lp = ctx.Services and ctx.Services.GetLocalPlayer() or game:GetService("Players").LocalPlayer
+			local pg = lp and lp:FindFirstChild("PlayerGui")
+			local mg = pg and pg:FindFirstChild("MainGui")
+			local img = mg and mg:FindFirstChild("ImageLabel")
+			if img and img:IsA("GuiObject") then
+				img.Visible = vis
+			end
+		end)
+	end
+
+	Janitor:AddCleanup(function()
+		photoToken += 1
+		setAuthorPhotoVisible(false)
+	end)
+
+	UI.CreateButtonRow(credCard, "作者的私房照", "点击显示 MainGui.ImageLabel 5 秒钟", "查看", function()
+		local lp = ctx.Services and ctx.Services.GetLocalPlayer() or game:GetService("Players").LocalPlayer
+		local pg = lp and lp:FindFirstChild("PlayerGui")
+		local mg = pg and pg:FindFirstChild("MainGui")
+		local img = mg and mg:FindFirstChild("ImageLabel")
+		if not (img and img:IsA("GuiObject")) then
+			notify("作者的私房照", "未找到 MainGui.ImageLabel。", "WARN", 3)
+			return
+		end
+		photoToken += 1
+		local myToken = photoToken
+		img.Visible = true
+		task.delay(5, function()
+			if photoToken == myToken and img and img.Parent then
+				img.Visible = false
+			end
+		end)
+	end)
+
 	UI.CreateButtonRow(credCard, "卸载脚本", "干净地卸载脚本并恢复光照", "卸载", function()
 		local unloadFn = ctx.Unload or genv.IdenticalHeavyweightFishingUnload
 		if type(unloadFn) == "function" then
@@ -10061,6 +12172,18 @@ local SWING_PEAK = 0.38
 local USE_SWING = false
 
 local MODEL_CONTAINERS = { "Model", "Models", "SkinModels", "RodSkins", "Skins" }
+local SKIP_WS_DIRS = {
+	Fishes = true,
+	Terrain = true,
+	Spawnpoint = true,
+	NPC = true,
+	Boat = true,
+	SecretRod = true,
+	BossSetUp = true,
+	IdenticalESP = true,
+	Map = true,
+	Islands = true,
+}
 
 local function safeDisconnect(conn)
 	if conn then
@@ -10849,7 +12972,18 @@ function RodSkin.Init(ctx)
 			local att = beam[prop]
 			if att and att ~= tip and att:IsDescendantOf(tl) then
 				S.lineOrigin = S.lineOrigin or {}
-				S.lineOrigin[#S.lineOrigin + 1] = { beam = beam, prop = prop, att = att }
+				local exists = false
+				for i = #S.lineOrigin, 1, -1 do
+					local rec = S.lineOrigin[i]
+					if not rec.beam or not rec.beam.Parent then
+						table.remove(S.lineOrigin, i)
+					elseif rec.beam == beam and rec.prop == prop then
+						exists = true
+					end
+				end
+				if not exists then
+					S.lineOrigin[#S.lineOrigin + 1] = { beam = beam, prop = prop, att = att }
+				end
 				pcall(function()
 					beam[prop] = tip
 				end)
@@ -10962,9 +13096,17 @@ function RodSkin.Init(ctx)
 		S.sound = nil
 		S.aura = nil
 		S.tipAtt = nil
+		if S.ext then
+			for _, rec in pairs(S.ext) do
+				if type(rec) == "table" then
+					safeDisconnect(rec.c1)
+					safeDisconnect(rec.c2)
+				end
+			end
+			S.ext = nil
+		end
 		S.wasCast = nil
 		S.wasMinigame = nil
-		S.ext = nil
 		S.swingStart = nil
 		S.burstDone = nil
 		S.hideOne = nil
@@ -11261,8 +13403,13 @@ function RodSkin.Init(ctx)
 			return
 		end
 		S.wsRodConn = trackSpawnConn(ws.DescendantAdded:Connect(function(d)
-			if S.enabled and d:IsA("Model") then
+			if not S.enabled then
+				return
+			end
+			if d:IsA("Model") then
 				pcall(tryAttachSkillRod, d)
+			elseif d:IsA("Beam") then
+				watchLines(d)
 			end
 		end))
 	end
@@ -11597,17 +13744,22 @@ function RodSkin.Init(ctx)
 					end
 					S.ext = S.ext or {}
 					if not S.ext[track] then
-						S.ext[track] = os.clock()
+						local entry = { t0 = os.clock(), c1 = nil, c2 = nil }
+						S.ext[track] = entry
 						local function fin()
-							if S.ext then
+							safeDisconnect(entry.c1)
+							safeDisconnect(entry.c2)
+							entry.c1 = nil
+							entry.c2 = nil
+							if S.ext and S.ext[track] == entry then
 								S.ext[track] = nil
 							end
 						end
 						pcall(function()
-							trackSpawnConn(track.Stopped:Connect(fin))
+							entry.c1 = track.Stopped:Connect(fin)
 						end)
 						pcall(function()
-							trackSpawnConn(track.Destroying:Connect(fin))
+							entry.c2 = track.Destroying:Connect(fin)
 						end)
 					end
 				end
@@ -11689,9 +13841,6 @@ function RodSkin.Init(ctx)
 		local rj = model:FindFirstChild("RopeJoint")
 		S.tipAtt = rj and rj:FindFirstChild("Attachment") or nil
 
-		if ws then
-			trackSpawnConn(ws.DescendantAdded:Connect(watchLines))
-		end
 		if S.tipAtt then
 			-- P2 fix: scan only Workspace.Fishes and active tool, never full Workspace:GetDescendants()
 			local fishesFolder = ws and ws:FindFirstChild("Fishes")
@@ -11780,7 +13929,7 @@ function RodSkin.Init(ctx)
 		end
 
 		S.hideAcc = (S.hideAcc or 0) + 0.06
-		if S.hideAcc > 0.24 and S.hideOne then
+		if S.hideAcc > 1.5 and S.hideOne then
 			S.hideAcc = 0
 			for _, d in ipairs(tool:GetDescendants()) do
 				pcall(S.hideOne, d)
@@ -11841,7 +13990,9 @@ function RodSkin.Init(ctx)
 			S.burstDone = false
 		end
 
-		if S.tipAtt and S.tipAtt.Parent then
+		S.lineAcc = (S.lineAcc or 0) + 0.06
+		if S.lineAcc >= 1.0 and S.tipAtt and S.tipAtt.Parent then
+			S.lineAcc = 0
 			for _, d in ipairs(tool:GetDescendants()) do
 				if d:IsA("Beam") and d.Attachment0 and d.Attachment1 and isLineBeam(d) then
 					if d.Attachment0 ~= S.tipAtt and d.Attachment0:IsDescendantOf(tool) then
@@ -11886,21 +14037,22 @@ function RodSkin.Init(ctx)
 		end
 
 		S.worldAcc = (S.worldAcc or 0) + 0.06
-		if S.worldAcc >= 1 and ws then
+		if S.worldAcc >= 2.0 and ws then
 			S.worldAcc = 0
-			local function scanCloneRoot(root)
+			local function scanCloneRoot(root, skipDirs)
 				if not root then
 					return
 				end
 				for _, ch2 in ipairs(root:GetChildren()) do
-					if ch2:IsA("Model") and not S.skillRods[ch2] then
+					if ch2:IsA("Model") and not S.skillRods[ch2] and not (skipDirs and skipDirs[ch2.Name]) then
 						if ch2.Name == "Tool" then
 							local okCan, can = pcall(canMirrorCloneTool, ch2)
 							if okCan and can then
 								pcall(attachSkillRod, ch2)
 							end
-						elseif #ch2:GetChildren() > 0 then
-							for _, sub in ipairs(ch2:GetChildren()) do
+						else
+							local subKids = ch2:GetChildren()
+							for _, sub in ipairs(subKids) do
 								if sub.Name == "Tool" and not S.skillRods[sub] then
 									local okCan, can = pcall(canMirrorCloneTool, sub)
 									if okCan and can then
@@ -11912,8 +14064,8 @@ function RodSkin.Init(ctx)
 					end
 				end
 			end
-			scanCloneRoot(ws)
-			scanCloneRoot(ws:FindFirstChild("Trash"))
+			scanCloneRoot(ws, SKIP_WS_DIRS)
+			scanCloneRoot(ws:FindFirstChild("Trash"), nil)
 		end
 
 		-- P4: event-driven mirror + low-frequency fallback (3s)
@@ -11971,10 +14123,15 @@ function RodSkin.Init(ctx)
 
 		local extPlaying = false
 		if S.ext then
-			for tr, t0 in pairs(S.ext) do
+			for tr, rec in pairs(S.ext) do
+				local t0 = type(rec) == "table" and rec.t0 or rec
 				if tr.IsPlaying and (now - (t0 or now)) < 45 then
 					extPlaying = true
 				else
+					if type(rec) == "table" then
+						safeDisconnect(rec.c1)
+						safeDisconnect(rec.c2)
+					end
 					S.ext[tr] = nil
 				end
 			end
@@ -12091,11 +14248,31 @@ function RodSkin.Init(ctx)
 		return clone
 	end
 
-	local function trackWorldModel(wm)
-		if wm and wm:IsA("WorldModel") and not S.wmSet[wm] then
-			S.wmSet[wm] = true
-			S.wmList[#S.wmList + 1] = wm
+	local function pruneWorldModels()
+		local idx = 1
+		while idx <= #S.wmList do
+			local wm = S.wmList[idx]
+			if not wm or not wm.Parent then
+				S.wmSet[wm] = nil
+				table.remove(S.wmList, idx)
+			else
+				idx = idx + 1
+			end
 		end
+	end
+
+	local function trackWorldModel(wm)
+		if not (wm and wm:IsA("WorldModel") and not S.wmSet[wm]) then
+			return
+		end
+		if not S.enabled and #S.wmList >= 64 then
+			pruneWorldModels()
+			if #S.wmList >= 64 then
+				return
+			end
+		end
+		S.wmSet[wm] = true
+		S.wmList[#S.wmList + 1] = wm
 	end
 
 	local function setupWorldModelWatch()
@@ -12104,7 +14281,7 @@ function RodSkin.Init(ctx)
 			return
 		end
 		Janitor:AddConnection(pg.DescendantAdded:Connect(function(d)
-			if d:IsA("WorldModel") then
+			if d:IsA("WorldModel") and (S.enabled or #S.wmList < 64) then
 				trackWorldModel(d)
 			end
 		end))
@@ -12393,6 +14570,23 @@ function RodSkin.Init(ctx)
 						pcall(function()
 							prevList[i]:Destroy()
 						end)
+					end
+					for _, tbl in ipairs({ S.hidden, S.fxHidden, S.texHidden, S.watchParts }) do
+						if tbl then
+							for inst in pairs(tbl) do
+								if not inst or not inst.Parent then
+									tbl[inst] = nil
+								end
+							end
+						end
+					end
+					if S.lineOrigin then
+						for i = #S.lineOrigin, 1, -1 do
+							local rec = S.lineOrigin[i]
+							if not rec or not rec.beam or not rec.beam.Parent then
+								table.remove(S.lineOrigin, i)
+							end
+						end
 					end
 				end)
 			end
@@ -14555,14 +16749,22 @@ function SmartCombo.Init(ctx)
 		return map[upperKey] ~= nil
 	end
 
+	local pressedKeys: { [string]: boolean } = {}
+	local keyCastSeq: { [string]: number } = {}
+
 	local function releaseAllSkillKeys()
 		for _, k in ipairs(SKILL_KEYS) do
-			local kc = Enum.KeyCode[k]
-			if kc then
-				Compat.SendKeyUp(kc)
+			if pressedKeys[k] then
+				pressedKeys[k] = nil
+				keyCastSeq[k] = (keyCastSeq[k] or 0) + 1
+				local kc = Enum.KeyCode[k]
+				if kc then
+					Compat.SendKeyUp(kc)
+				end
 			end
 		end
 	end
+	comboState.ReleaseKeys = releaseAllSkillKeys
 
 	function comboState.CastSkill(key: any, _fUI: any): boolean
 		local upperKey = string.upper(tostring(key or ""))
@@ -14576,8 +16778,12 @@ function SmartCombo.Init(ctx)
 			releaseAllSkillKeys()
 			sent = Compat.SendKey(keyCode, 0.05)
 			if sent then
+				pressedKeys[upperKey] = true
+				local mySeq = (keyCastSeq[upperKey] or 0) + 1
+				keyCastSeq[upperKey] = mySeq
 				task.delay(0.3, function()
-					if UI.IsRunning() then
+					if UI.IsRunning() and keyCastSeq[upperKey] == mySeq and pressedKeys[upperKey] then
+						pressedKeys[upperKey] = nil
 						Compat.SendKeyUp(keyCode)
 					end
 				end)
@@ -14629,9 +16835,13 @@ function SmartCombo.Init(ctx)
 				return fishNode
 			end
 		end
+		local pName = lp.Name
 		for _, fishNode in ipairs(kids) do
 			if fishNode:FindFirstChild("Value") then
-				return fishNode
+				local contrib = fishNode:FindFirstChild("PlayerContribution")
+				if (contrib and pName and contrib:FindFirstChild(pName)) or #kids == 1 then
+					return fishNode
+				end
 			end
 		end
 		return nil
@@ -15230,6 +17440,7 @@ function SmartCombo.Init(ctx)
 	end
 
 	Janitor:AddCleanup(function()
+		pcall(releaseAllSkillKeys)
 		Shared.SmartCombo = nil
 	end)
 end
@@ -16844,6 +19055,7 @@ function VisualsAndESP.Init(ctx)
 	local particleOriginalEnabled: { [any]: boolean } = {}
 	local noFogCamCache: { any } = {}
 	local noFogCamAcc = 0
+	local lastNoFogCam: any = nil
 
 	local function captureLightingSnapshot()
 		if lightingSnapshot or not Lighting then
@@ -17046,6 +19258,16 @@ function VisualsAndESP.Init(ctx)
 	local function applyOverheadNames()
 		if not Players then
 			return
+		end
+		for hum in pairs(hiddenOverheadHum) do
+			if not hum or not hum.Parent then
+				hiddenOverheadHum[hum] = nil
+			end
+		end
+		for bb in pairs(hiddenOverheadBB) do
+			if not bb or not bb.Parent then
+				hiddenOverheadBB[bb] = nil
+			end
 		end
 		local lp = Services.GetLocalPlayer()
 		local hide = Config.Get("HideOverheadNames") == true
@@ -17274,9 +19496,43 @@ function VisualsAndESP.Init(ctx)
 		end
 	end)
 
-	-- B14: Noclip with collision state restoration
+	-- B14: Noclip with collision state restoration & cached BasePart list
 	local noclipOriginalCollide: { [any]: boolean } = {}
+	local noclipChar: any = nil
+	local noclipParts: { any } = {}
+	local noclipCharConn: any = nil
+
+	local function detachNoclipChar()
+		if noclipCharConn then
+			pcall(function()
+				noclipCharConn:Disconnect()
+			end)
+			noclipCharConn = nil
+		end
+		noclipChar = nil
+		table.clear(noclipParts)
+	end
+
+	local function bindNoclipChar(char: any)
+		detachNoclipChar()
+		noclipChar = char
+		if not char then
+			return
+		end
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then
+				noclipParts[#noclipParts + 1] = part
+			end
+		end
+		noclipCharConn = char.DescendantAdded:Connect(function(d)
+			if d:IsA("BasePart") and noclipChar == char then
+				noclipParts[#noclipParts + 1] = d
+			end
+		end)
+	end
+
 	local function restoreNoclip()
+		detachNoclipChar()
 		for part, orig in pairs(noclipOriginalCollide) do
 			if part and part.Parent then
 				pcall(function()
@@ -17648,8 +19904,19 @@ function VisualsAndESP.Init(ctx)
 				end
 
 				if noclipOn then
-					for _, part in ipairs(char:GetDescendants()) do
-						if part:IsA("BasePart") then
+					if noclipChar ~= char then
+						bindNoclipChar(char)
+						for part in pairs(noclipOriginalCollide) do
+							if not part or not part.Parent then
+								noclipOriginalCollide[part] = nil
+							end
+						end
+					end
+					for i = #noclipParts, 1, -1 do
+						local part = noclipParts[i]
+						if not part or not part.Parent then
+							table.remove(noclipParts, i)
+						else
 							if noclipOriginalCollide[part] == nil then
 								noclipOriginalCollide[part] = part.CanCollide
 							end
@@ -18208,6 +20475,10 @@ function VisualsAndESP.Init(ctx)
 
 	-- 10Hz RenderStepped: Lighting/NoFog + ESP + FishRedRing (B01/C6, C9)
 	local lastRingUpdate = 0
+	local lastRingFallbackScan = 0
+	local cachedRingBuoy: any = nil
+	local cachedRingWeightLbl: any = nil
+	local lastWeightLblScan = 0
 	if RunService then
 		Janitor:AddConnection(RunService.RenderStepped:Connect(function()
 			if not UI.IsRunning() then
@@ -18266,10 +20537,16 @@ function VisualsAndESP.Init(ctx)
 						;(atmo :: any).Glare = 0
 					end
 					noFogCamAcc = noFogCamAcc + 0.1
-					if noFogCamAcc >= 1.0 or #noFogCamCache == 0 then
+					local liveCam = Services.GetCamera()
+					if noFogCamAcc >= 1.5 or liveCam ~= lastNoFogCam then
 						noFogCamAcc = 0
+						lastNoFogCam = liveCam
 						table.clear(noFogCamCache)
-						local liveCam = Services.GetCamera()
+						for pe in pairs(particleOriginalEnabled) do
+							if not pe or not pe.Parent then
+								particleOriginalEnabled[pe] = nil
+							end
+						end
 						if liveCam then
 							for _, d in ipairs(liveCam:GetDescendants()) do
 								if d:IsA("ParticleEmitter") then
@@ -18431,15 +20708,27 @@ function VisualsAndESP.Init(ctx)
 					end
 
 					if not fishPos and char then
-						local buoy = char:FindFirstChild("Buoy", true)
-							or char:FindFirstChild("Bobber", true)
-							or char:FindFirstChild("Hook", true)
-						if buoy and buoy:IsA("BasePart") and (buoy.Position - hrpPos).Magnitude > 3 then
-							fishPos = buoy.Position
-						else
+						if cachedRingBuoy and cachedRingBuoy.Parent and cachedRingBuoy:IsDescendantOf(char) then
+							local bp = cachedRingBuoy.Position
+							if (bp - hrpPos).Magnitude > 3 then
+								fishPos = bp
+							end
+						elseif (ringNow - lastRingFallbackScan) >= 0.5 then
+							lastRingFallbackScan = ringNow
+							cachedRingBuoy = nil
 							local bestDist = 3
+							local foundBuoy: any = nil
 							for _, d in ipairs(char:GetDescendants()) do
-								if (d:IsA("Beam") or d:IsA("RopeConstraint") or d:IsA("RodConstraint"))
+								if d:IsA("BasePart") then
+									local dn = d.Name
+									if dn == "Buoy" or dn == "Bobber" or dn == "Hook" then
+										if (d.Position - hrpPos).Magnitude > 3 then
+											foundBuoy = d
+											fishPos = d.Position
+											break
+										end
+									end
+								elseif (d:IsA("Beam") or d:IsA("RopeConstraint") or d:IsA("RodConstraint"))
 									and (d :: any).Attachment0
 									and (d :: any).Attachment1
 								then
@@ -18455,6 +20744,7 @@ function VisualsAndESP.Init(ctx)
 									end
 								end
 							end
+							cachedRingBuoy = foundBuoy
 						end
 					end
 
@@ -18542,9 +20832,14 @@ function VisualsAndESP.Init(ctx)
 							end
 
 							if not fWeight and fUI then
-								local wLabel = fUI:FindFirstChild("Weight", true) or fUI:FindFirstChild("FishWeight", true)
-								if wLabel and wLabel:IsA("TextLabel") and wLabel.Text ~= "" then
-									fWeight = wLabel.Text
+								if not (cachedRingWeightLbl and cachedRingWeightLbl.Parent and cachedRingWeightLbl:IsDescendantOf(fUI)) then
+									if (ringNow - lastWeightLblScan) >= 2.0 then
+										lastWeightLblScan = ringNow
+										cachedRingWeightLbl = fUI:FindFirstChild("Weight", true) or fUI:FindFirstChild("FishWeight", true)
+									end
+								end
+								if cachedRingWeightLbl and cachedRingWeightLbl.Parent and cachedRingWeightLbl:IsA("TextLabel") and cachedRingWeightLbl.Text ~= "" then
+									fWeight = cachedRingWeightLbl.Text
 								end
 							end
 
@@ -18632,6 +20927,2392 @@ function VisualsAndESP.Init(ctx)
 end
 
 return VisualsAndESP
+end)
+
+__def("features/AdminPatrol", function(__req)
+-- [module: src/features/AdminPatrol.luau]
+-- Features/AdminPatrol: Read-only Admin / Staff / Invisibility patrol alert (notify only)
+
+local AdminPatrol = {
+	Name = "AdminPatrol",
+}
+
+local GROUP_ID = 32032540 -- Unknown Journey
+local OWNER_USER_ID = 3207980523 -- Tom_Iceren
+local MIN_STAFF_RANK = 2 -- Rank 1 is Member/Magician; staff/creators start at 246+
+local HIGH_RISK_RANK = 248 -- QA Tester (248), Moderator (249), Contractor (250), CM (251), Lady (254), Owner (255)
+local NEAR_ADMIN_DIST = 120
+local TELEPORT_JUMP_DIST = 250
+local TELEPORT_NEAR_DIST = 85
+local SELF_MOVE_LIMIT = 60
+local CHAR_WARMUP_SEC = 2.5
+local INVIS_CONFIRM_TICKS = 2
+
+local ROLE_CN = {
+	["Owner"] = "作者/服主",
+	["Lady"] = "高层管理",
+	["Community Manager"] = "社区管理",
+	["Contractor"] = "合作开发",
+	["Moderator"] = "管理员",
+	["QA Tester"] = "测试员",
+	["Contributor"] = "贡献者",
+	["Content Creator"] = "创作者",
+}
+
+local STAFF_TITLE_KEYWORDS = {
+	"admin",
+	"mod",
+	"moderator",
+	"staff",
+	"owner",
+	"dev",
+	"developer",
+	"tester",
+}
+
+local function formatRoleLabel(roleName, rank)
+	local raw = tostring(roleName or "")
+	local cn = ROLE_CN[raw]
+	if cn then
+		return string.format("%s（%s / Rank %d）", cn, raw, tonumber(rank) or 0)
+	end
+	if raw ~= "" and raw ~= "Guest" then
+		return string.format("%s（Rank %d）", raw, tonumber(rank) or 0)
+	end
+	return string.format("高权成员（Rank %d）", tonumber(rank) or 0)
+end
+
+local function isSuspiciousTitle(titleText)
+	if type(titleText) ~= "string" or titleText == "" then
+		return false
+	end
+	local low = string.lower(titleText)
+	for _, kw in ipairs(STAFF_TITLE_KEYWORDS) do
+		if string.find(low, kw, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function isCharacterInvisible(char)
+	if not char then
+		return false
+	end
+	local ok, totalParts, visibleParts = pcall(function()
+		local total = 0
+		local visible = 0
+		for _, desc in ipairs(char:GetDescendants()) do
+			if desc:IsA("BasePart") and desc.Name ~= "HumanoidRootPart" then
+				local acc = desc:FindFirstAncestorOfClass("Accessory")
+				if not acc then
+					total = total + 1
+					if desc.Transparency < 0.95 then
+						visible = visible + 1
+					end
+				end
+			end
+		end
+		return total, visible
+	end)
+	if not ok then
+		return false
+	end
+	return totalParts >= 4 and visibleParts == 0
+end
+
+local function getPlayerPos(plr)
+	if not plr then
+		return nil
+	end
+	local ok, pos = pcall(function()
+		local char = plr.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		return hrp and hrp.Position or nil
+	end)
+	if ok then
+		return pos
+	end
+	return nil
+end
+
+function AdminPatrol.Init(ctx)
+	local Compat = ctx.Compat
+	local Janitor = ctx.Janitor
+	local Logger = ctx.Logger
+	local Services = ctx.Services
+	local Config = ctx.Config
+	local Theme = ctx.Theme
+	local UI = ctx.UI
+	local Tabs = ctx.Tabs
+	local genv = ctx.Env or Compat.GetGlobalEnv()
+
+	local Players = Services.Get("Players")
+	local SoundService = Services.Get("SoundService")
+	local Colors = Theme.Colors
+
+	if not Players then
+		return
+	end
+
+	local rankCache = {} -- [userId] = { rank = number, role = string, isStaff = bool, isHigh = bool, reason = string, checkedAt = number }
+	local rankPending = {} -- [userId] = true
+	local activeAlerts = {} -- [userId] = { name = string, kind = "admin"|"invis", high = bool, summary = string, dist = number? }
+	local alertCooldown = {} -- [key] = os.clock()
+	local charSpawnAt = setmetatable({}, { __mode = "k" })
+	local invisStreak = {} -- [userId] = number
+	local lastPosMap = {} -- [userId] = { pos = Vector3, at = number }
+	local lastSelfPos = nil
+	local lastSelfAt = 0
+	local bannerDismissedKey = nil
+	local leaveBannerUntil = 0
+	local leaveBannerText = ""
+	local leaveBannerKey = ""
+
+	-- --------------------------------------------------------
+	-- Top Alert Banner (mounted via Compat.AttachGui, hidden when safe)
+	-- --------------------------------------------------------
+	local bannerGui = Instance.new("ScreenGui")
+	bannerGui.Name = "HW_AdminPatrolBanner"
+	bannerGui.ResetOnSpawn = false
+	bannerGui.DisplayOrder = 1050
+	bannerGui.IgnoreGuiInset = true
+	Compat.AttachGui(bannerGui)
+	Janitor:AddInstance(bannerGui)
+
+	local bannerFrame = Instance.new("Frame")
+	bannerFrame.Name = "AlertBar"
+	bannerFrame.AnchorPoint = Vector2.new(0.5, 0)
+	bannerFrame.Position = UDim2.new(0.5, 0, 0, 44)
+	bannerFrame.Size = UDim2.new(0, 340, 0, 46)
+	bannerFrame.BackgroundColor3 = Color3.fromRGB(36, 14, 18)
+	bannerFrame.BackgroundTransparency = 0.08
+	bannerFrame.BorderSizePixel = 0
+	bannerFrame.Visible = false
+	bannerFrame.Parent = bannerGui
+
+	local bannerCorner = Instance.new("UICorner")
+	bannerCorner.CornerRadius = UDim.new(0, 8)
+	bannerCorner.Parent = bannerFrame
+
+	local bannerStroke = Instance.new("UIStroke")
+	bannerStroke.Color = Color3.fromRGB(255, 72, 72)
+	bannerStroke.Thickness = 1.6
+	bannerStroke.Parent = bannerFrame
+
+	local bannerTitle = Instance.new("TextLabel")
+	bannerTitle.BackgroundTransparency = 1
+	bannerTitle.Position = UDim2.new(0, 12, 0, 4)
+	bannerTitle.Size = UDim2.new(1, -76, 0, 18)
+	bannerTitle.Font = Enum.Font.GothamBold
+	bannerTitle.TextColor3 = Color3.fromRGB(255, 110, 110)
+	bannerTitle.TextSize = 13
+	bannerTitle.TextXAlignment = Enum.TextXAlignment.Left
+	bannerTitle.Text = "巡房警报"
+	bannerTitle.Parent = bannerFrame
+
+	local bannerDetail = Instance.new("TextLabel")
+	bannerDetail.BackgroundTransparency = 1
+	bannerDetail.Position = UDim2.new(0, 12, 0, 22)
+	bannerDetail.Size = UDim2.new(1, -76, 0, 20)
+	bannerDetail.Font = Enum.Font.Gotham
+	bannerDetail.TextColor3 = Colors.TextWhite or Color3.fromRGB(245, 245, 245)
+	bannerDetail.TextSize = 11
+	bannerDetail.TextXAlignment = Enum.TextXAlignment.Left
+	bannerDetail.TextTruncate = Enum.TextTruncate.AtEnd
+	bannerDetail.Text = ""
+	bannerDetail.Parent = bannerFrame
+
+	local closeBtn = Instance.new("TextButton")
+	closeBtn.AnchorPoint = Vector2.new(1, 0.5)
+	closeBtn.Position = UDim2.new(1, -8, 0.5, 0)
+	closeBtn.Size = UDim2.new(0, 56, 0, 26)
+	closeBtn.BackgroundColor3 = Color3.fromRGB(70, 26, 32)
+	closeBtn.BorderSizePixel = 0
+	closeBtn.Font = Enum.Font.GothamBold
+	closeBtn.Text = "知道了"
+	closeBtn.TextColor3 = Color3.fromRGB(255, 230, 230)
+	closeBtn.TextSize = 11
+	closeBtn.Parent = bannerFrame
+
+	local closeCorner = Instance.new("UICorner")
+	closeCorner.CornerRadius = UDim.new(0, 5)
+	closeCorner.Parent = closeBtn
+
+	local currentBannerKey = ""
+	Janitor:AddConnection(closeBtn.MouseButton1Click:Connect(function()
+		bannerDismissedKey = currentBannerKey
+		leaveBannerUntil = 0
+		bannerFrame.Visible = false
+	end))
+
+	local function playAlertSound(mode)
+		if Config.Get("AdminPatrolAlert") ~= true then
+			return
+		end
+		pcall(function()
+			local parent = SoundService or workspace
+			local s = Instance.new("Sound")
+			s.Name = "HW_AdminAlertBeep"
+			if mode == "leave" then
+				s.SoundId = "rbxassetid://4590657391"
+				s.Volume = 0.55
+				s.PlaybackSpeed = 1.15
+			elseif mode == "high" then
+				s.SoundId = "rbxassetid://9118823101"
+				s.Volume = 0.8
+				s.PlaybackSpeed = 1.05
+			else
+				s.SoundId = "rbxassetid://4590657391"
+				s.Volume = 0.65
+				s.PlaybackSpeed = 1.0
+			end
+			s.Parent = parent
+			s:Play()
+			task.delay(3, function()
+				if s and s.Parent then
+					s:Destroy()
+				end
+			end)
+		end)
+	end
+
+	local function notify(title, msg, kind, dur)
+		if UI and type(UI.ShowNotification) == "function" then
+			pcall(UI.ShowNotification, title, msg, kind, dur)
+		end
+	end
+
+	local function canAlert(key, cdSec)
+		local now = os.clock()
+		local last = alertCooldown[key]
+		if last and (now - last) < cdSec then
+			return false
+		end
+		alertCooldown[key] = now
+		return true
+	end
+
+	local function notifyOnceForPlayer(uid, cdSec, title, msg, kind, dur, soundMode)
+		if not canAlert("any_" .. tostring(uid), cdSec) then
+			return false
+		end
+		notify(title, msg, kind, dur)
+		if soundMode then
+			playAlertSound(soundMode)
+		end
+		return true
+	end
+
+	local function refreshStatusUI()
+		if Config.Get("AdminPatrolAlert") ~= true then
+			bannerFrame.Visible = false
+			return
+		end
+
+		local alertList = {}
+		local hasHigh = false
+		for _, item in pairs(activeAlerts) do
+			alertList[#alertList + 1] = item
+			if item.high then
+				hasHigh = true
+			end
+		end
+
+		if #alertList == 0 then
+			if os.clock() < leaveBannerUntil and leaveBannerText ~= "" then
+				currentBannerKey = leaveBannerKey
+				if bannerDismissedKey ~= currentBannerKey then
+					bannerFrame.BackgroundColor3 = Color3.fromRGB(14, 38, 24)
+					bannerStroke.Color = Color3.fromRGB(68, 214, 132)
+					bannerTitle.TextColor3 = Color3.fromRGB(120, 245, 168)
+					closeBtn.BackgroundColor3 = Color3.fromRGB(24, 68, 42)
+					closeBtn.TextColor3 = Color3.fromRGB(220, 255, 232)
+					bannerTitle.Text = "✅ 巡房目标已离开房间"
+					bannerDetail.Text = leaveBannerText
+					bannerFrame.Visible = true
+				end
+			else
+				currentBannerKey = ""
+				bannerDismissedKey = nil
+				leaveBannerText = ""
+				bannerFrame.Visible = false
+			end
+			return
+		end
+
+		table.sort(alertList, function(a, b)
+			if a.high ~= b.high then
+				return a.high
+			end
+			return tostring(a.name) < tostring(b.name)
+		end)
+
+		local first = alertList[1]
+		local distSuffix = (type(first.dist) == "number" and first.dist >= 0)
+			and string.format(" · 距你 %d 格", math.floor(first.dist))
+			or ""
+		local headline = string.format("%s（%s）%s", first.name, first.summary, distSuffix)
+		if #alertList > 1 then
+			headline = headline .. string.format(" 等 %d 人", #alertList)
+		end
+
+		local nextKey = first.name .. "|" .. first.summary .. "|" .. tostring(#alertList)
+		if nextKey ~= currentBannerKey then
+			currentBannerKey = nextKey
+		end
+
+		if bannerDismissedKey ~= currentBannerKey then
+			if hasHigh then
+				bannerFrame.BackgroundColor3 = Color3.fromRGB(42, 12, 16)
+				bannerStroke.Color = Color3.fromRGB(255, 68, 68)
+				bannerTitle.TextColor3 = Color3.fromRGB(255, 110, 110)
+				closeBtn.BackgroundColor3 = Color3.fromRGB(70, 26, 32)
+				closeBtn.TextColor3 = Color3.fromRGB(255, 230, 230)
+				bannerTitle.Text = "⚠️ 发现管理员 / 疑似巡房（仅提醒）"
+			else
+				bannerFrame.BackgroundColor3 = Color3.fromRGB(42, 30, 12)
+				bannerStroke.Color = Color3.fromRGB(255, 190, 64)
+				bannerTitle.TextColor3 = Color3.fromRGB(255, 212, 108)
+				closeBtn.BackgroundColor3 = Color3.fromRGB(72, 52, 20)
+				closeBtn.TextColor3 = Color3.fromRGB(255, 242, 214)
+				bannerTitle.Text = "⚠️ 发现高权 / 异常角色（仅提醒）"
+			end
+			bannerDetail.Text = headline
+			bannerFrame.Visible = true
+		end
+	end
+
+	local function showLeaveAlert(plrName, summary)
+		if Config.Get("AdminPatrolAlert") ~= true then
+			return
+		end
+		local msg = string.format("%s（%s）已退出当前房间", tostring(plrName or "未知"), tostring(summary or "异常角色"))
+		notify("✅ 巡房目标已离开", msg, "SUCCESS", 6)
+		playAlertSound("leave")
+		leaveBannerText = msg
+		leaveBannerKey = "leave|" .. tostring(plrName) .. "|" .. tostring(math.floor(os.clock() * 10))
+		leaveBannerUntil = os.clock() + 6
+		bannerDismissedKey = nil
+		refreshStatusUI()
+	end
+
+	local function checkPlayerRankAsync(plr, forceNotify)
+		local lp = Services.GetLocalPlayer()
+		if not plr or plr == lp then
+			return
+		end
+		local uid = plr.UserId
+		if rankPending[uid] then
+			return
+		end
+		local cached = rankCache[uid]
+		if cached and (os.clock() - cached.checkedAt) < 300 then
+			if cached.isStaff then
+				local lpPos = getPlayerPos(lp)
+				local pPos = getPlayerPos(plr)
+				local dist = (lpPos and pPos) and (pPos - lpPos).Magnitude or -1
+				activeAlerts[uid] = {
+					name = plr.Name,
+					kind = "admin",
+					high = cached.isHigh,
+					summary = cached.reason,
+					dist = dist,
+				}
+				if forceNotify and Config.Get("AdminPatrolAlert") == true then
+					local distText = dist >= 0 and string.format("，当前距你 %d 格", math.floor(dist)) or ""
+					notifyOnceForPlayer(
+						uid,
+						15,
+						cached.isHigh and "⚠️ 管理员进房提醒" or "⚠️ 官方成员进房提醒",
+						string.format("%s（%s）进入当前房间%s", plr.Name, cached.reason, distText),
+						cached.isHigh and "ERROR" or "WARN",
+						8,
+						cached.isHigh and "high" or "warn"
+					)
+				end
+				refreshStatusUI()
+			end
+			return
+		end
+
+		rankPending[uid] = true
+		task.spawn(function()
+			local rank = 0
+			local role = ""
+			local okRank, r = pcall(function()
+				return plr:GetRankInGroup(GROUP_ID)
+			end)
+			if okRank and type(r) == "number" then
+				rank = r
+			end
+			local okRole, ro = pcall(function()
+				return plr:GetRoleInGroup(GROUP_ID)
+			end)
+			if okRole and type(ro) == "string" then
+				role = ro
+			end
+
+			local equippedTitle = nil
+			pcall(function()
+				equippedTitle = plr:GetAttribute("EquippedTitleName")
+			end)
+
+			local isOwner = (uid == OWNER_USER_ID) or (game and game.CreatorType == Enum.CreatorType.User and uid == game.CreatorId)
+			local isStaff = isOwner or (rank >= MIN_STAFF_RANK) or isSuspiciousTitle(equippedTitle)
+			local isHigh = isOwner or (rank >= HIGH_RISK_RANK) or isSuspiciousTitle(equippedTitle)
+			local reason = ""
+			if isOwner then
+				reason = "游戏作者 / 服主"
+			elseif rank >= MIN_STAFF_RANK then
+				reason = formatRoleLabel(role, rank)
+			elseif isSuspiciousTitle(equippedTitle) then
+				reason = "特殊称号：" .. tostring(equippedTitle)
+			end
+
+			rankCache[uid] = {
+				rank = rank,
+				role = role,
+				isStaff = isStaff,
+				isHigh = isHigh,
+				reason = reason,
+				checkedAt = os.clock(),
+			}
+			rankPending[uid] = nil
+
+			if not plr.Parent or not UI.IsRunning() then
+				return
+			end
+
+			if isStaff then
+				local lpPos = getPlayerPos(Services.GetLocalPlayer())
+				local pPos = getPlayerPos(plr)
+				local dist = (lpPos and pPos) and (pPos - lpPos).Magnitude or -1
+				activeAlerts[uid] = {
+					name = plr.Name,
+					kind = "admin",
+					high = isHigh,
+					summary = reason,
+					dist = dist,
+				}
+				if Config.Get("AdminPatrolAlert") == true then
+					local distText = dist >= 0 and string.format("，当前距你 %d 格", math.floor(dist)) or ""
+					if notifyOnceForPlayer(
+						uid,
+						15,
+						isHigh and "⚠️ 管理员进房提醒" or "⚠️ 官方成员提醒",
+						string.format("%s（%s）在当前房间%s", plr.Name, reason, distText),
+						isHigh and "ERROR" or "WARN",
+						8,
+						isHigh and "high" or "warn"
+					) then
+						Logger.Warn("AdminPatrol", string.format("Detected staff %s (%d): %s", plr.Name, uid, reason))
+					end
+				end
+				refreshStatusUI()
+			end
+		end)
+	end
+
+	local function scanRoomNow()
+		local lp = Services.GetLocalPlayer()
+		local lpPos = getPlayerPos(lp)
+		local now = os.clock()
+
+		local selfMoved = 0
+		if lpPos and lastSelfPos and (now - lastSelfAt) <= 2.5 then
+			selfMoved = (lpPos - lastSelfPos).Magnitude
+		end
+		if lpPos then
+			lastSelfPos = lpPos
+			lastSelfAt = now
+		end
+
+		local onlineUids = {}
+		local playerList = {}
+		pcall(function()
+			playerList = Players:GetPlayers()
+		end)
+
+		for _, plr in ipairs(playerList) do
+			if plr ~= lp then
+				local uid = plr.UserId
+				onlineUids[uid] = true
+
+				if not rankCache[uid] then
+					checkPlayerRankAsync(plr, false)
+				end
+
+				local info = rankCache[uid]
+				local char = plr.Character
+				if char and not charSpawnAt[char] then
+					charSpawnAt[char] = now
+				end
+
+				local pPos = getPlayerPos(plr)
+				local dist = (lpPos and pPos) and (pPos - lpPos).Magnitude or -1
+
+				local suddenNear = false
+				local prev = lastPosMap[uid]
+				if pPos and prev and (now - prev.at) <= 2.2 then
+					local jumped = (pPos - prev.pos).Magnitude
+					if jumped >= TELEPORT_JUMP_DIST and dist >= 0 and dist <= TELEPORT_NEAR_DIST and selfMoved < SELF_MOVE_LIMIT then
+						suddenNear = true
+					end
+				end
+				if pPos then
+					lastPosMap[uid] = { pos = pPos, at = now }
+				end
+
+				local invisNow = false
+				if char and charSpawnAt[char] and (now - charSpawnAt[char]) >= CHAR_WARMUP_SEC then
+					if isCharacterInvisible(char) then
+						invisStreak[uid] = (invisStreak[uid] or 0) + 1
+						if invisStreak[uid] >= INVIS_CONFIRM_TICKS then
+							invisNow = true
+						end
+					else
+						invisStreak[uid] = 0
+					end
+				else
+					invisStreak[uid] = 0
+				end
+
+				local isStaff = info and info.isStaff == true
+				local isHigh = info and info.isHigh == true
+
+				if isStaff then
+					local summary = info.reason
+					if invisNow then
+						summary = summary .. " · 隐身中"
+					end
+					activeAlerts[uid] = {
+						name = plr.Name,
+						kind = "admin",
+						high = isHigh or invisNow,
+						summary = summary,
+						dist = dist,
+					}
+
+					if Config.Get("AdminPatrolAlert") == true then
+						if suddenNear then
+							notifyOnceForPlayer(
+								uid,
+								15,
+								"⚠️ 管理员瞬移靠近！",
+								string.format("%s（%s）突然瞬移到你身边 %d 格！", plr.Name, summary, math.floor(dist)),
+								"ERROR",
+								8,
+								"high"
+							)
+						elseif dist >= 0 and dist <= NEAR_ADMIN_DIST then
+							notifyOnceForPlayer(
+								uid,
+								25,
+								"⚠️ 管理员正在靠近",
+								string.format("%s（%s）在你附近 %d 格内", plr.Name, summary, math.floor(dist)),
+								"ERROR",
+								7,
+								"high"
+							)
+						end
+					end
+				elseif invisNow then
+					local summary = suddenNear and "疑似隐身瞬移贴近" or "角色全身隐身"
+					activeAlerts[uid] = {
+						name = plr.Name,
+						kind = "invis",
+						high = (dist >= 0 and dist <= NEAR_ADMIN_DIST) or suddenNear,
+						summary = summary,
+						dist = dist,
+					}
+
+					if Config.Get("AdminPatrolAlert") == true then
+						if suddenNear then
+							notifyOnceForPlayer(
+								uid,
+								20,
+								"⚠️ 疑似隐身巡房靠近！",
+								string.format("%s 全身隐身并突然出现在你身边 %d 格！", plr.Name, math.floor(dist)),
+								"ERROR",
+								8,
+								"high"
+							)
+						else
+							local distText = dist >= 0 and string.format("（距你 %d 格）", math.floor(dist)) or ""
+							notifyOnceForPlayer(
+								uid,
+								35,
+								"⚠️ 发现隐身角色",
+								string.format("%s 当前全身隐身%s，请留意", plr.Name, distText),
+								(dist >= 0 and dist <= NEAR_ADMIN_DIST) and "ERROR" or "WARN",
+								7,
+								(dist >= 0 and dist <= NEAR_ADMIN_DIST) and "high" or "warn"
+							)
+						end
+					end
+				else
+					local prevAlert = activeAlerts[uid]
+					if prevAlert and prevAlert.kind == "invis" then
+						activeAlerts[uid] = nil
+						if Config.Get("AdminPatrolAlert") == true then
+							notify("巡房提醒", string.format("%s 已解除隐身状态", plr.Name), "SUCCESS", 4)
+						end
+					end
+				end
+			end
+		end
+
+		for uid, oldAlert in pairs(activeAlerts) do
+			if not onlineUids[uid] then
+				activeAlerts[uid] = nil
+				showLeaveAlert(oldAlert.name, oldAlert.summary)
+			end
+		end
+
+		refreshStatusUI()
+	end
+
+	-- --------------------------------------------------------
+	-- Real-time Player Join / Leave Hooks
+	-- --------------------------------------------------------
+	Janitor:AddConnection(Players.PlayerAdded:Connect(function(plr)
+		if not UI.IsRunning() then
+			return
+		end
+		task.delay(0.3, function()
+			if plr and plr.Parent and UI.IsRunning() then
+				checkPlayerRankAsync(plr, true)
+			end
+		end)
+	end))
+
+	Janitor:AddConnection(Players.PlayerRemoving:Connect(function(plr)
+		if not plr then
+			return
+		end
+		local uid = plr.UserId
+		local wasAlert = activeAlerts[uid]
+		local cached = rankCache[uid]
+		activeAlerts[uid] = nil
+		invisStreak[uid] = nil
+		lastPosMap[uid] = nil
+		if wasAlert then
+			showLeaveAlert(plr.Name, wasAlert.summary)
+		elseif cached and cached.isStaff then
+			showLeaveAlert(plr.Name, cached.reason)
+		else
+			refreshStatusUI()
+		end
+	end))
+
+	-- --------------------------------------------------------
+	-- Mount UI in "配置文件" Tab (single consolidated toggle)
+	-- --------------------------------------------------------
+	local tabProfiles = Tabs and Tabs["配置文件"]
+	if tabProfiles then
+		local hdr = UI.CreateCategoryHeader(tabProfiles, "管理员巡房提醒（仅提醒）")
+		hdr.LayoutOrder = 4
+		local card = UI.CreateCardGroup(tabProfiles)
+		card.LayoutOrder = 5
+
+		UI.CreateToggleRow(
+			card,
+			"开启管理员巡房提醒",
+			"实时检测管理员/隐身/瞬移贴近，进房与退房均提示",
+			Config.Get("AdminPatrolAlert"),
+			function(v)
+				Config.Set("AdminPatrolAlert", v, true)
+				if v then
+					for _, plr in ipairs(Players:GetPlayers()) do
+						if plr ~= Services.GetLocalPlayer() then
+							checkPlayerRankAsync(plr, true)
+						end
+					end
+					scanRoomNow()
+				else
+					leaveBannerUntil = 0
+					bannerFrame.Visible = false
+				end
+			end,
+			true,
+			"AdminPatrolAlert"
+		)
+	end
+
+	-- Initial real-time check + continuous 0.6s patrol loop
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= Services.GetLocalPlayer() then
+			checkPlayerRankAsync(plr, false)
+		end
+	end
+
+	Janitor:AddThread(task.spawn(function()
+		task.wait(0.6)
+		while UI.IsRunning() do
+			if Config.Get("AdminPatrolAlert") == true then
+				pcall(scanRoomNow)
+			else
+				bannerFrame.Visible = false
+			end
+			task.wait(0.6)
+		end
+	end))
+
+	genv.HW_AdminPatrol = {
+		ScanNow = function()
+			scanRoomNow()
+		end,
+		GetAlerts = function()
+			return activeAlerts
+		end,
+		TestLeave = function(name, role)
+			showLeaveAlert(name or "Tom_Iceren", role or "作者/服主")
+		end,
+	}
+
+	Logger.Info("AdminPatrol", "Mounted real-time alert-only Admin Patrol monitor (Group " .. tostring(GROUP_ID) .. ")")
+end
+
+return AdminPatrol
+end)
+
+__def("features/WhiteTigerParkour", function(__req)
+-- [module: src/features/WhiteTigerParkour.luau]
+-- Features/WhiteTigerParkour: Natural walk/jump auto-clear + local simulation test (with fall black-screen fix)
+
+local WhiteTigerParkour = {
+	Name = "WhiteTigerParkour",
+}
+
+function WhiteTigerParkour.Init(ctx: any)
+	local UI = ctx.UI
+	local Config = ctx.Config
+	local Tabs = ctx.Tabs
+	local janitor = ctx.Janitor
+	local genv = ctx.Env
+
+	local Players = game:GetService("Players")
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	local RunService = game:GetService("RunService")
+	local Lighting = game:GetService("Lighting")
+
+	local BOSS_NAME = "White Tiger Jiaolong"
+	local tabBoss = Tabs["Boss"]
+
+	local lp = Players.LocalPlayer
+
+	local cachedCourse: any = nil
+	local cachedWaypoints: any = nil
+	local cachedLandFirstIdx: any = nil
+	local cachedWtModel: any = nil
+
+	local function getTrialEvent(): any
+		local events = ReplicatedStorage:FindFirstChild("Events")
+		return events and events:FindFirstChild("TrialEvent") or nil
+	end
+
+	local function getWTAssets(): (any, any, any)
+		local tb = workspace:FindFirstChild("TrialBoss")
+		local wtModel = tb and tb:FindFirstChild(BOSS_NAME) or nil
+		local rsTb = ReplicatedStorage:FindFirstChild("TrialBoss")
+		local rsWt = rsTb and rsTb:FindFirstChild(BOSS_NAME) or nil
+		local cfgMod = rsWt and rsWt:FindFirstChild("Config") or nil
+		local cfg: any = {}
+		if cfgMod then
+			local ok, res = pcall(require, cfgMod)
+			if ok and type(res) == "table" then
+				cfg = res
+			end
+		end
+		return wtModel, rsWt, cfg
+	end
+
+	local function clearParkourFade()
+		local pg = lp and lp:FindFirstChild("PlayerGui")
+		local tp = pg and pg:FindFirstChild("TrialParkour")
+		if tp then
+			local fade = tp:FindFirstChild("Fade")
+			if fade and fade:IsA("GuiObject") then
+				fade.Visible = false
+				fade.BackgroundTransparency = 1
+			end
+			local caught = tp:FindFirstChild("Caught")
+			if caught and caught:IsA("GuiObject") then
+				caught.Visible = false
+				caught.BackgroundTransparency = 1
+			end
+		end
+	end
+
+	local function isInParkourArea(pos: Vector3): boolean
+		return pos.Y > 1900 and pos.X > 7000 and pos.X < 8500
+	end
+
+	local function getLandRoot(inst: Instance?, landsFolder: Instance): Instance?
+		local cur = inst
+		while cur and cur.Parent ~= landsFolder do
+			cur = cur.Parent
+		end
+		return cur
+	end
+
+	local function buildCourse(wtModel: Instance): any
+		local pathFolder = wtModel:FindFirstChild("Path")
+		local list = {}
+		if pathFolder then
+			for _, child in ipairs(pathFolder:GetChildren()) do
+				local idx = tonumber(child.Name)
+				if idx and child:IsA("BasePart") then
+					table.insert(list, { Index = idx, Part = child })
+				end
+			end
+		end
+		table.sort(list, function(a, b)
+			return a.Index < b.Index
+		end)
+		local pts = {}
+		for i, item in ipairs(list) do
+			pts[i] = item.Part.Position
+		end
+		local cum = { 0 }
+		for i = 2, #pts do
+			cum[i] = cum[i - 1] + (pts[i] - pts[i - 1]).Magnitude
+		end
+		return {
+			Points = pts,
+			Cum = cum,
+			Length = cum[#cum] or 0,
+		}
+	end
+
+	local function projectOnCourse(course: any, pos: Vector3, hintSeg: number?): (number, number, number)
+		local pts = course.Points
+		local cum = course.Cum
+		if #pts < 2 then
+			return 0, 1, pos.Y
+		end
+		local sIdx, eIdx = 1, #pts - 1
+		if hintSeg then
+			sIdx = math.max(1, hintSeg - 4)
+			eIdx = math.min(#pts - 1, hintSeg + 20)
+		end
+		local bestDist = math.huge
+		local bestS = 0
+		local bestSeg = sIdx
+		local bestY = pos.Y
+		for i = sIdx, eIdx do
+			local a = pts[i]
+			local ab = pts[i + 1] - a
+			local ab2 = ab:Dot(ab)
+			local t = ab2 > 0 and math.clamp((pos - a):Dot(ab) / ab2, 0, 1) or 0
+			local p = a + ab * t
+			local horiz = Vector3.new(pos.X - p.X, 0, pos.Z - p.Z).Magnitude
+			local score = horiz + math.abs(pos.Y - p.Y) * 0.25
+			if score < bestDist then
+				bestDist = score
+				bestS = cum[i] + math.sqrt(ab2) * t
+				bestSeg = i
+				bestY = p.Y
+			end
+		end
+		return bestS, bestSeg, bestY
+	end
+
+	local function ensureTrackData(wtModel: Instance): (any, any, any)
+		if cachedWtModel == wtModel and cachedCourse and cachedWaypoints and cachedLandFirstIdx then
+			return cachedCourse, cachedWaypoints, cachedLandFirstIdx
+		end
+
+		local landsFolder = wtModel:FindFirstChild("Lands")
+		local exitPart = wtModel:FindFirstChild("Exit")
+		local mapFolder = workspace:FindFirstChild("Map")
+		local tigerMap = mapFolder and mapFolder:FindFirstChild("Tiger") or nil
+
+		local course = buildCourse(wtModel)
+
+		local landStaticParams = RaycastParams.new()
+		landStaticParams.FilterType = Enum.RaycastFilterType.Include
+		landStaticParams.FilterDescendantsInstances = landsFolder and { landsFolder } or {}
+		landStaticParams.RespectCanCollide = false
+
+		local worldStaticParams = RaycastParams.new()
+		worldStaticParams.FilterType = Enum.RaycastFilterType.Include
+		if landsFolder and tigerMap then
+			worldStaticParams.FilterDescendantsInstances = { landsFolder, tigerMap }
+		elseif landsFolder then
+			worldStaticParams.FilterDescendantsInstances = { landsFolder }
+		else
+			worldStaticParams.FilterDescendantsInstances = {}
+		end
+		worldStaticParams.RespectCanCollide = true
+
+		local function resolveObstacleOffset(pos: Vector3, land: Instance?, groundY: number, fwdDir: Vector3): Vector3
+			if not (tigerMap and land and landsFolder) then
+				return pos
+			end
+			local function isBlocked(p: Vector3): boolean
+				local h = workspace:Raycast(Vector3.new(p.X, groundY + 18, p.Z), Vector3.new(0, -20, 0), worldStaticParams)
+				if h and h.Instance:IsDescendantOf(tigerMap) and (h.Position.Y > groundY + 2.5) then
+					return true
+				end
+				return false
+			end
+			if not isBlocked(pos) then
+				return pos
+			end
+			local right = Vector3.new(-fwdDir.Z, 0, fwdDir.X)
+			if right.Magnitude < 0.1 then
+				right = Vector3.new(1, 0, 0)
+			else
+				right = right.Unit
+			end
+			for _, dist in ipairs({ 6.5, 9.0, 11.5 }) do
+				for _, side in ipairs({ 1, -1 }) do
+					local cand = pos + right * (side * dist)
+					local lh = workspace:Raycast(Vector3.new(cand.X, groundY + 10, cand.Z), Vector3.new(0, -20, 0), landStaticParams)
+					if lh and getLandRoot(lh.Instance, landsFolder) == land and not isBlocked(cand) then
+						return Vector3.new(cand.X, lh.Position.Y + 3, cand.Z)
+					end
+				end
+			end
+			return pos
+		end
+
+		-- 只按间距 < 2.5 过滤桥接处的 0.4~0.5 studs 重叠毛刺，完整保留终点岛入口 P[295]
+		local filtered = {}
+		for _, p in ipairs(course.Points) do
+			if #filtered == 0 then
+				table.insert(filtered, p)
+			else
+				local prev = filtered[#filtered]
+				local hDist = Vector3.new(p.X - prev.X, 0, p.Z - prev.Z).Magnitude
+				if hDist >= 2.5 then
+					table.insert(filtered, p)
+				end
+			end
+		end
+
+		local tagged = {}
+		for idx, p in ipairs(filtered) do
+			local h = landsFolder and workspace:Raycast(p + Vector3.new(0, 15, 0), Vector3.new(0, -40, 0), landStaticParams) or nil
+			local land = (h and landsFolder) and getLandRoot(h.Instance, landsFolder) or nil
+			local landName = land and land.Name or ""
+			local isSmall = (string.match(landName, "^Land6_") ~= nil) or (string.match(landName, "^Land4_") ~= nil)
+			local gy = h and h.Position.Y or (p.Y - 3)
+			local nextP = filtered[math.min(idx + 1, #filtered)]
+			local fwd = Vector3.new(nextP.X - p.X, 0, nextP.Z - p.Z)
+			if fwd.Magnitude < 0.1 then
+				fwd = Vector3.new(0, 0, 1)
+			else
+				fwd = fwd.Unit
+			end
+			local safePos = isSmall and p or resolveObstacleOffset(p, land, gy, fwd)
+			table.insert(tagged, {
+				Pos = safePos,
+				Land = land,
+				LandName = landName,
+				IsSmall = isSmall,
+				GroundY = gy,
+			})
+		end
+
+		local wps = {}
+		local i = 1
+		while i <= #tagged do
+			local cur = tagged[i]
+			if cur.IsSmall and cur.Land and cur.Land:IsA("Model") then
+				local j = i
+				while j + 1 <= #tagged and tagged[j + 1].Land == cur.Land do
+					j += 1
+				end
+				local cf, sz = cur.Land:GetBoundingBox()
+				local ch = landsFolder and workspace:Raycast(Vector3.new(cf.Position.X, cur.GroundY + 15, cf.Position.Z), Vector3.new(0, -30, 0), landStaticParams) or nil
+				local gy = ch and ch.Position.Y or cur.GroundY
+				table.insert(wps, {
+					Pos = Vector3.new(cf.Position.X, gy + 3, cf.Position.Z),
+					Land = cur.Land,
+					LandName = cur.LandName,
+					IsSmall = true,
+					PadRadius = math.min(sz.X, sz.Z) * 0.5,
+					GroundY = gy,
+				})
+				i = j + 1
+			else
+				table.insert(wps, {
+					Pos = cur.Pos,
+					Land = cur.Land,
+					LandName = cur.LandName,
+					IsSmall = false,
+					PadRadius = 10,
+					GroundY = cur.GroundY,
+				})
+				i += 1
+			end
+		end
+
+		if exitPart and exitPart:IsA("BasePart") then
+			table.insert(wps, {
+				Pos = exitPart.Position,
+				Land = nil,
+				LandName = "EXIT",
+				IsSmall = false,
+				PadRadius = 6,
+				GroundY = exitPart.Position.Y - 4,
+				IsExit = true,
+			})
+		end
+
+		local landFirstIdx = {}
+		for k = 1, #wps do
+			local ang = 0
+			if k > 1 and k < #wps then
+				local a, b, c = wps[k - 1].Pos, wps[k].Pos, wps[k + 1].Pos
+				local v1 = Vector3.new(b.X - a.X, 0, b.Z - a.Z)
+				local v2 = Vector3.new(c.X - b.X, 0, c.Z - b.Z)
+				if v1.Magnitude > 0.5 and v2.Magnitude > 0.5 then
+					ang = math.deg(math.acos(math.clamp(v1.Unit:Dot(v2.Unit), -1, 1)))
+				end
+			end
+			wps[k].TurnDeg = ang
+			if wps[k].Land and not landFirstIdx[wps[k].Land] then
+				landFirstIdx[wps[k].Land] = k
+			end
+		end
+
+		cachedWtModel = wtModel
+		cachedCourse = course
+		cachedWaypoints = wps
+		cachedLandFirstIdx = landFirstIdx
+		return course, wps, landFirstIdx
+	end
+
+	-- ============================================================
+	-- 1. 自动跑酷引擎（原版走跳 + 全地形绕树避石 + 轻微隐蔽容错）
+	-- ============================================================
+	local autoRunning = false
+	local autoConn: RBXScriptConnection? = nil
+	local inParkourRunPhase = false
+
+	local function stopAutoRunner()
+		autoRunning = false
+		if autoConn then
+			autoConn:Disconnect()
+			autoConn = nil
+		end
+		pcall(function()
+			local c = lp and lp.Character
+			local h = c and c:FindFirstChildOfClass("Humanoid")
+			if h then
+				h.Jump = false
+				h:Move(Vector3.zero, false)
+			end
+		end)
+	end
+
+	local function findInitialWaypoint(wps: any, pos: Vector3): number
+		local bestIdx = 2
+		local bestScore = math.huge
+		for k = 1, #wps do
+			local p = wps[k].Pos
+			local d = Vector3.new(p.X - pos.X, 0, p.Z - pos.Z).Magnitude + math.abs(p.Y - pos.Y) * 0.5
+			if d < bestScore then
+				bestScore = d
+				bestIdx = k
+			end
+		end
+		return math.clamp(bestIdx + 1, 2, #wps)
+	end
+
+	local function startAutoRunner()
+		stopAutoRunner()
+		local wtModel = select(1, getWTAssets())
+		if not wtModel then
+			return
+		end
+		local landsFolder = wtModel:FindFirstChild("Lands")
+		if not landsFolder then
+			return
+		end
+
+		local course, waypoints, landFirstIdx = ensureTrackData(wtModel)
+		if #waypoints < 2 then
+			return
+		end
+
+		local mapFolder = workspace:FindFirstChild("Map")
+		local tigerMap = mapFolder and mapFolder:FindFirstChild("Tiger") or nil
+
+		local landCollideParams = RaycastParams.new()
+		landCollideParams.FilterType = Enum.RaycastFilterType.Include
+		landCollideParams.FilterDescendantsInstances = { landsFolder }
+		landCollideParams.RespectCanCollide = true
+
+		local worldTerrainParams = RaycastParams.new()
+		worldTerrainParams.FilterType = Enum.RaycastFilterType.Include
+		worldTerrainParams.FilterDescendantsInstances = tigerMap and { landsFolder, tigerMap } or { landsFolder }
+		worldTerrainParams.RespectCanCollide = true
+
+		local startPos = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") and lp.Character.HumanoidRootPart.Position
+		local wpIdx = startPos and findInitialWaypoint(waypoints, startPos) or 2
+
+		autoRunning = true
+		local lastGroundTime = os.clock()
+		local didJumpSinceGround = false
+		local ledgeSavedWp = -1
+
+		autoConn = RunService.RenderStepped:Connect(function(dt)
+			if not autoRunning or not UI.IsRunning() then
+				stopAutoRunner()
+				return
+			end
+			if Config.Get("AutoAllBossGames") ~= true and Config.Get("AutoWhiteTigerParkour") ~= true then
+				stopAutoRunner()
+				return
+			end
+
+			local c = lp.Character
+			local r = c and c:FindFirstChild("HumanoidRootPart")
+			local h = c and c:FindFirstChildOfClass("Humanoid")
+			if not (r and h) or h.Health <= 0 then
+				return
+			end
+			if r.Anchored then
+				return
+			end
+
+			local pos = r.Position
+			if not isInParkourArea(pos) then
+				return
+			end
+
+			local now = os.clock()
+			local st = h:GetState()
+			local grounded = (h.FloorMaterial ~= Enum.Material.Air)
+				and (st ~= Enum.HumanoidStateType.Freefall)
+				and (st ~= Enum.HumanoidStateType.Jumping)
+
+			if grounded then
+				lastGroundTime = now
+				didJumpSinceGround = false
+			elseif st == Enum.HumanoidStateType.Jumping then
+				didJumpSinceGround = true
+			end
+
+			local footHit = workspace:Raycast(pos + Vector3.new(0, 1.5, 0), Vector3.new(0, -10, 0), worldTerrainParams)
+			local curLand = footHit and getLandRoot(footHit.Instance, landsFolder) or nil
+
+			-- 平台顺序自动快进（防跳过头后回头绕圈）
+			if grounded and curLand then
+				local lf = landFirstIdx[curLand]
+				if lf and lf > wpIdx and (lf - wpIdx) <= 8 then
+					wpIdx = lf
+				end
+			end
+
+			-- 航点推进：小跳板必须踩上才切，跨平台缝隙绝不提前跳过出入口
+			while wpIdx < #waypoints do
+				local wp = waypoints[wpIdx]
+				local dx, dz = wp.Pos.X - pos.X, wp.Pos.Z - pos.Z
+				local hDist = math.sqrt(dx * dx + dz * dz)
+
+				if wp.IsSmall then
+					if curLand ~= nil and curLand == wp.Land and (grounded or math.abs(pos.Y - (wp.GroundY + 3)) < 1.8) then
+						wpIdx += 1
+					else
+						break
+					end
+				else
+					local isSharp = (wp.TurnDeg >= 40)
+					local reachDist = isSharp and 5.5 or 6.2
+					if hDist <= reachDist then
+						wpIdx += 1
+					elseif not isSharp and hDist <= 12 then
+						local nextWp = waypoints[wpIdx + 1]
+						if nextWp and nextWp.Land == wp.Land then
+							local toCur = Vector3.new(dx, 0, dz)
+							local segDir = Vector3.new(nextWp.Pos.X - wp.Pos.X, 0, nextWp.Pos.Z - wp.Pos.Z)
+							if segDir.Magnitude > 0.5 and toCur:Dot(segDir.Unit) < -1.0 then
+								wpIdx += 1
+							else
+								break
+							end
+						else
+							break
+						end
+					else
+						break
+					end
+				end
+			end
+
+			local targetWp = waypoints[math.min(wpIdx, #waypoints)]
+			local flatVec = Vector3.new(targetWp.Pos.X - pos.X, 0, targetWp.Pos.Z - pos.Z)
+			if flatVec.Magnitude < 0.05 then
+				return
+			end
+			local moveDir = flatVec.Unit
+
+			-- 实时高树/牌坊侧向绕行
+			local wallAhead = workspace:Raycast(pos + Vector3.new(0, 0.2, 0), moveDir * 4.5, worldTerrainParams)
+			local wallHigh = workspace:Raycast(pos + Vector3.new(0, 5.5, 0), moveDir * 4.5, worldTerrainParams)
+			if wallAhead and wallHigh then
+				local right = Vector3.new(-moveDir.Z, 0, moveDir.X).Unit
+				local hitR = workspace:Raycast(pos + Vector3.new(0, 1.0, 0), (moveDir + right * 1.1).Unit * 6, worldTerrainParams)
+				local hitL = workspace:Raycast(pos + Vector3.new(0, 1.0, 0), (moveDir - right * 1.1).Unit * 6, worldTerrainParams)
+				if not hitR and hitL then
+					moveDir = (moveDir + right * 1.1).Unit
+				elseif not hitL and hitR then
+					moveDir = (moveDir - right * 1.1).Unit
+				else
+					moveDir = (moveDir + right * 0.9).Unit
+				end
+			end
+
+			-- 原版移动方向输入
+			h:Move(moveDir, false)
+
+			local vel = r.AssemblyLinearVelocity
+			local hSpeed = math.sqrt(vel.X * vel.X + vel.Z * vel.Z)
+			local curGroundY = footHit and footHit.Position.Y or (pos.Y - 3)
+
+			-- 跳跃判定：真悬空/深渊才算悬崖（避免石头背坡误跳），上台阶仅认 Lands 实体高台
+			local wantJump = false
+			if st ~= Enum.HumanoidStateType.Jumping then
+				local edgeLook = math.clamp(hSpeed * math.min(dt, 0.05) * 1.3 + 0.75, 1.2, 1.9)
+				local pEdge = workspace:Raycast(pos + moveDir * edgeLook + Vector3.new(0, 2.5, 0), Vector3.new(0, -14, 0), worldTerrainParams)
+				if not pEdge or (pEdge.Position.Y < curGroundY - 6.5) then
+					wantJump = true
+				end
+
+				if not wantJump and pEdge then
+					for _, d in ipairs({ 2.8, 4.8 }) do
+						local probeUp = workspace:Raycast(pos + moveDir * d + Vector3.new(0, 10, 0), Vector3.new(0, -18, 0), landCollideParams)
+						if probeUp then
+							local dy = probeUp.Position.Y - curGroundY
+							if dy > 1.8 and dy <= 7.2 then
+								wantJump = true
+								break
+							end
+						end
+					end
+				end
+
+				if not wantJump and wallAhead and not wallHigh then
+					wantJump = true
+				end
+			end
+
+			if wantJump and grounded then
+				h.Jump = true
+			elseif not grounded and not didJumpSinceGround and (now - lastGroundTime) <= 0.11 and vel.Y < 4 then
+				-- 轻度隐蔽兜底 1：边缘 0.11s 土狼跳补救（防 Landed 状态吞跳）
+				didJumpSinceGround = true
+				h:ChangeState(Enum.HumanoidStateType.Jumping)
+			end
+
+			if not grounded then
+				-- 轻度隐蔽兜底 2：空中平滑稳向（保持原版移速上限，外表自然）
+				local targetSpeed = math.max(h.WalkSpeed, 36)
+				local curHVel = Vector3.new(vel.X, 0, vel.Z)
+				local desiredHVel = moveDir * targetSpeed
+				local blendedH = curHVel:Lerp(desiredHVel, math.clamp(dt * 8, 0, 0.35))
+				local newY = vel.Y
+
+				-- 轻度隐蔽兜底 3：极轻微台沿攀爬防擦边（每个航点最多一次）
+				local hDistTarget = flatVec.Magnitude
+				if ledgeSavedWp ~= wpIdx and hDistTarget <= (targetWp.PadRadius + 2.5) and newY < -4 then
+					local targetTopY = targetWp.GroundY + 3.0
+					if pos.Y < targetTopY and pos.Y >= (targetTopY - 4.5) then
+						newY = 22
+						ledgeSavedWp = wpIdx
+					end
+				end
+
+				r.AssemblyLinearVelocity = Vector3.new(blendedH.X, newY, blendedH.Z)
+			end
+		end)
+	end
+
+	-- 监听真实试炼 & 模拟试炼事件，自动启停走跳引擎
+	local trialEvent = getTrialEvent()
+	if trialEvent and trialEvent:IsA("RemoteEvent") then
+		janitor:AddConnection(trialEvent.OnClientEvent:Connect(function(kind: any, payload: any)
+			if not UI.IsRunning() then
+				return
+			end
+			if kind == "Start" and type(payload) == "table" and payload.Mode == "Parkour" then
+				inParkourRunPhase = false
+				stopAutoRunner()
+			elseif kind == "Phase" and type(payload) == "table" and payload.Name == "Run" then
+				inParkourRunPhase = true
+				if Config.Get("AutoAllBossGames") == true or Config.Get("AutoWhiteTigerParkour") == true then
+					startAutoRunner()
+				end
+			elseif kind == "Result" or kind == "Over" or kind == "End" then
+				inParkourRunPhase = false
+				stopAutoRunner()
+			end
+		end))
+	end
+
+	if lp then
+		janitor:AddConnection(lp:GetAttributeChangedSignal("InTrial"):Connect(function()
+			if not lp:GetAttribute("InTrial") then
+				inParkourRunPhase = false
+				stopAutoRunner()
+			end
+		end))
+	end
+
+	-- ============================================================
+	-- 2. 本地模拟测试（1:1 原版白虎跑酷 + 彻底修复掉落黑屏）
+	-- ============================================================
+	local simActive = false
+	local simFinished = false
+	local simToken = 0
+	local simHbConn: RBXScriptConnection? = nil
+	local simDiedConn: RBXScriptConnection? = nil
+	local simOrig: any = nil
+	local simPrevAuto: boolean? = nil
+
+	local function stopSimulation(silent: boolean?)
+		if not simActive then
+			clearParkourFade()
+			return
+		end
+		simActive = false
+		simFinished = true
+		simToken += 1
+		inParkourRunPhase = false
+		stopAutoRunner()
+
+		if simPrevAuto ~= nil then
+			local restoreVal = simPrevAuto
+			simPrevAuto = nil
+			pcall(function()
+				Config.Set("AutoWhiteTigerParkour", restoreVal, true)
+			end)
+		end
+
+		if simHbConn then
+			simHbConn:Disconnect()
+			simHbConn = nil
+		end
+		if simDiedConn then
+			simDiedConn:Disconnect()
+			simDiedConn = nil
+		end
+
+		local ev = getTrialEvent()
+		if ev and type(firesignal) == "function" then
+			pcall(firesignal, ev.OnClientEvent, "End")
+		end
+		pcall(function()
+			lp:SetAttribute("InTrial", false)
+		end)
+		if simOrig then
+			pcall(function()
+				Lighting.ClockTime = simOrig.ClockTime
+			end)
+			pcall(function()
+				local c = lp.Character
+				local r = c and c:FindFirstChild("HumanoidRootPart")
+				local h = c and c:FindFirstChildOfClass("Humanoid")
+				if r then
+					r.Anchored = false
+					r.AssemblyLinearVelocity = Vector3.zero
+					r.CFrame = simOrig.CFrame
+				end
+				if h then
+					h.WalkSpeed = simOrig.WalkSpeed
+					h.JumpHeight = simOrig.JumpHeight
+				end
+			end)
+			simOrig = nil
+		end
+
+		-- 三重清屏兜底，彻底杜绝 TrialParkour.Fade 黑屏残留
+		clearParkourFade()
+		task.defer(clearParkourFade)
+		task.delay(0.55, clearParkourFade)
+
+		if not silent then
+			UI.ShowNotification("白虎跑酷测试", "已结束测试并恢复原位。", "INFO", 3)
+		end
+	end
+
+	local function startSimulation()
+		if simActive then
+			stopSimulation(false)
+			return
+		end
+
+		if type(firesignal) ~= "function" then
+			UI.ShowNotification("白虎跑酷测试", "当前执行器不支持本地事件模拟（缺少 firesignal）。", "ERROR", 4)
+			return
+		end
+
+		local wtModel, _, cfg = getWTAssets()
+		local ev = getTrialEvent()
+		if not (wtModel and ev) then
+			UI.ShowNotification("白虎跑酷测试", "未找到白虎跑酷赛道或事件。", "WARN", 4)
+			return
+		end
+
+		local startPart = wtModel:FindFirstChild("Start")
+		local exitPart = wtModel:FindFirstChild("Exit")
+		if not (startPart and exitPart) then
+			UI.ShowNotification("白虎跑酷测试", "赛道缺少起点或终点对象。", "WARN", 4)
+			return
+		end
+
+		local c = lp.Character
+		local r = c and c:FindFirstChild("HumanoidRootPart")
+		local h = c and c:FindFirstChildOfClass("Humanoid")
+		if not (r and h) then
+			UI.ShowNotification("白虎跑酷测试", "角色尚未就绪，请稍后再试。", "WARN", 3)
+			return
+		end
+
+		local course = ensureTrackData(wtModel)
+		if #course.Points < 2 then
+			UI.ShowNotification("白虎跑酷测试", "赛道路径数据异常。", "WARN", 3)
+			return
+		end
+
+		clearParkourFade()
+
+		-- 仅在赛道外记录原始返回点，避免连续测试把起点当原位
+		if not isInParkourArea(r.Position) then
+			simOrig = {
+				CFrame = r.CFrame,
+				WalkSpeed = (h.WalkSpeed > 0) and h.WalkSpeed or 16,
+				JumpHeight = (h.JumpHeight > 0) and h.JumpHeight or 7.2,
+				ClockTime = Lighting.ClockTime,
+			}
+		elseif not simOrig then
+			simOrig = {
+				CFrame = r.CFrame,
+				WalkSpeed = 36,
+				JumpHeight = 7.2,
+				ClockTime = Lighting.ClockTime,
+			}
+		end
+
+		simActive = true
+		simFinished = false
+		simToken += 1
+		local myToken = simToken
+
+		-- 与恩佐测试保持一致：测试时自动临时开启「自动白虎跑酷」，结束后恢复原状态
+		simPrevAuto = (Config.Get("AutoWhiteTigerParkour") == true)
+		if not simPrevAuto then
+			pcall(function()
+				Config.Set("AutoWhiteTigerParkour", true, true)
+			end)
+		end
+
+		local bossStartS = -(tonumber(cfg.BossStartGap) or 80)
+		local introTime = tonumber(cfg.IntroTime) or 4
+		local bossDelay = tonumber(cfg.BossDelay) or 1.5
+		local bossSpeedBase = tonumber(cfg.BossSpeed) or 32
+		local bossMaxSpeed = tonumber(cfg.BossMaxSpeed) or 40
+		local bossLead = tonumber(cfg.BossLead) or 100
+		local bossCatchUp = tonumber(cfg.BossCatchUp) or 0.1
+		local catchLead = tonumber(cfg.CatchLead) or 3
+		local maxTime = tonumber(cfg.MaxTime) or 240
+		local targetWalkSpeed = tonumber(cfg.WalkSpeed) or 36
+		local targetJumpHeight = tonumber(cfg.JumpHeight) or 7.2
+
+		pcall(function()
+			lp:SetAttribute("InTrial", true)
+		end)
+
+		local p1 = course.Points[1] or startPart.Position
+		local p2 = course.Points[2] or (p1 + startPart.CFrame.LookVector * 10)
+		local startCF = CFrame.lookAt(p1 + Vector3.new(0, 1.5, 0), Vector3.new(p2.X, p1.Y, p2.Z) + Vector3.new(0, 1.5, 0))
+		r.AssemblyLinearVelocity = Vector3.zero
+		r.CFrame = startCF
+		r.Anchored = true
+		h.WalkSpeed = targetWalkSpeed
+		h.JumpHeight = targetJumpHeight
+
+		pcall(function()
+			local cam = workspace.CurrentCamera
+			if cam then
+				cam.CFrame = CFrame.lookAt(
+					startCF.Position - startCF.LookVector * 14 + Vector3.new(0, 6, 0),
+					startCF.Position + startCF.LookVector * 12
+				)
+			end
+		end)
+
+		pcall(firesignal, ev.OnClientEvent, "Start", {
+			Mode = "Parkour",
+			Boss = BOSS_NAME,
+			BossS = bossStartS,
+			IntroTime = introTime,
+		})
+
+		UI.ShowNotification(
+			"白虎跑酷测试",
+			"已开始模拟并自动开启跑酷，4 秒倒计时后自动走跳通关。",
+			"INFO",
+			3
+		)
+
+		local function finishSim(isWin: boolean, reason: string)
+			if simFinished or not simActive or simToken ~= myToken then
+				return
+			end
+			simFinished = true
+			inParkourRunPhase = false
+			stopAutoRunner()
+
+			if simHbConn then
+				simHbConn:Disconnect()
+				simHbConn = nil
+			end
+			if simDiedConn then
+				simDiedConn:Disconnect()
+				simDiedConn = nil
+			end
+
+			pcall(function()
+				firesignal(ev.OnClientEvent, "Result", {
+					Win = isWin,
+					Reason = reason,
+				})
+				-- 关键修复：Fell/Caught 走红屏分支不发 Over，避免官方 TrialParkourClient.EndRun 漏清 Fade 造成黑屏！
+				if isWin or reason == "Time" then
+					firesignal(ev.OnClientEvent, "Over")
+				end
+			end)
+
+			if isWin then
+				UI.ShowNotification("白虎跑酷测试", "已成功通关！即将返回原位。", "SUCCESS", 3)
+			end
+
+			task.delay(isWin and 2.9 or 1.6, function()
+				if simToken == myToken then
+					stopSimulation(true)
+				end
+			end)
+		end
+
+		task.spawn(function()
+			task.wait(introTime)
+			if not simActive or simFinished or simToken ~= myToken or not UI.IsRunning() then
+				return
+			end
+
+			local curChar = lp.Character
+			local curHrp = curChar and curChar:FindFirstChild("HumanoidRootPart")
+			local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
+			if not (curHrp and curHum) then
+				stopSimulation(true)
+				return
+			end
+
+			curHrp.Anchored = false
+			curHum.WalkSpeed = targetWalkSpeed
+			curHum.JumpHeight = targetJumpHeight
+
+			local runStart = workspace:GetServerTimeNow()
+			inParkourRunPhase = true
+			pcall(firesignal, ev.OnClientEvent, "Phase", {
+				Name = "Run",
+				Start = runStart,
+			})
+			if (Config.Get("AutoAllBossGames") == true or Config.Get("AutoWhiteTigerParkour") == true) and not autoRunning then
+				startAutoRunner()
+			end
+
+			local bossS = bossStartS
+			local seg = 1
+			local lastSync = 0
+
+			simDiedConn = curHum.Died:Connect(function()
+				finishSim(false, "Fell")
+			end)
+
+			simHbConn = RunService.Heartbeat:Connect(function(dt)
+				if not simActive or simFinished or simToken ~= myToken or not UI.IsRunning() then
+					return
+				end
+
+				local ch = lp.Character
+				local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+				local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+				if not (hrp and hum) or hum.Health <= 0 then
+					finishSim(false, "Fell")
+					return
+				end
+
+				if hum.WalkSpeed ~= targetWalkSpeed then
+					hum.WalkSpeed = targetWalkSpeed
+				end
+				if hum.JumpHeight ~= targetJumpHeight then
+					hum.JumpHeight = targetJumpHeight
+				end
+
+				local now = workspace:GetServerTimeNow()
+				local elapsed = now - runStart
+				local playerS, newSeg, pathY = projectOnCourse(course, hrp.Position, seg)
+				seg = newSeg
+
+				if (hrp.Position - exitPart.Position).Magnitude <= 14 or playerS >= (course.Length - 10) then
+					finishSim(true, "Escaped")
+					return
+				end
+
+				if hrp.Position.Y < (pathY - 38) or hrp.Position.Y < 1975 then
+					finishSim(false, "Fell")
+					return
+				end
+
+				if elapsed >= maxTime then
+					finishSim(false, "Time")
+					return
+				end
+
+				local bossV = 0
+				if elapsed >= bossDelay then
+					local gap = playerS - bossS
+					local extra = math.max(0, gap - bossLead) * bossCatchUp
+					bossV = math.clamp(bossSpeedBase + extra, bossSpeedBase, bossMaxSpeed)
+					bossS = bossS + bossV * dt
+					if bossS >= (playerS - catchLead) then
+						pcall(firesignal, ev.OnClientEvent, "Boss", { S = bossS, V = bossV, T = now })
+						finishSim(false, "Caught")
+						return
+					end
+				end
+
+				if (now - lastSync) >= 0.12 then
+					lastSync = now
+					pcall(firesignal, ev.OnClientEvent, "Boss", { S = bossS, V = bossV, T = now })
+				end
+			end)
+		end)
+	end
+
+	genv.HW_WhiteTigerParkourTest = startSimulation
+	genv.HW_WhiteTigerParkourStop = function()
+		stopSimulation(true)
+	end
+	genv.HW_WhiteTigerParkourActive = function()
+		return simActive
+	end
+	genv.HW_WhiteTigerParkourSync = function(enabled: boolean)
+		if enabled then
+			local pg = lp and lp:FindFirstChild("PlayerGui")
+			local tp = pg and pg:FindFirstChild("TrialParkour")
+			local tpMain = tp and tp:FindFirstChild("Main")
+			local r = lp and lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+			local hudOn = tpMain and tpMain:IsA("GuiObject") and tpMain.Visible == true
+			if inParkourRunPhase or (hudOn and r and isInParkourArea(r.Position) and not r.Anchored) then
+				startAutoRunner()
+			end
+		else
+			if Config.Get("AutoWhiteTigerParkour") ~= true then
+				stopAutoRunner()
+			end
+		end
+	end
+
+	janitor:AddCleanup(function()
+		stopAutoRunner()
+		stopSimulation(true)
+		genv.HW_WhiteTigerParkourTest = nil
+		genv.HW_WhiteTigerParkourStop = nil
+		genv.HW_WhiteTigerParkourActive = nil
+		genv.HW_WhiteTigerParkourSync = nil
+	end)
+end
+
+return WhiteTigerParkour
+end)
+
+__def("features/WrathfulVajra", function(__req)
+-- [module: src/features/WrathfulVajra.luau]
+-- Features/WrathfulVajra: Auto-clear (Osu / Timing / Block) + local simulation test (T1/T2/T3)
+
+local WrathfulVajra = {
+	Name = "WrathfulVajra",
+}
+
+function WrathfulVajra.Init(ctx: any)
+	local UI = ctx.UI
+	local Config = ctx.Config
+	local tabBoss = ctx.Tabs and ctx.Tabs["Boss"]
+	local janitor = ctx.Janitor
+	local genv = ctx.Env or getgenv()
+
+	local Players = game:GetService("Players")
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	local RunService = game:GetService("RunService")
+	local UserInputService = game:GetService("UserInputService")
+
+	local lp = Players.LocalPlayer
+	local BOSS_NAME = "Wrathful Vajra"
+	local TIER_MAP = { T1 = 1, T2 = 2, T3 = 3 }
+
+	local function getTrialRemotes()
+		local evs = ReplicatedStorage:FindFirstChild("Events")
+		if not evs then
+			return nil, nil
+		end
+		return evs:FindFirstChild("TrialEvent"), evs:FindFirstChild("TrialAction")
+	end
+
+	local function getVajraConfig()
+		local tb = ReplicatedStorage:FindFirstChild("TrialBoss")
+		local folder = tb and tb:FindFirstChild(BOSS_NAME)
+		local mod = folder and folder:FindFirstChild("Config")
+		if mod and mod:IsA("ModuleScript") then
+			local ok, cfg = pcall(require, mod)
+			if ok and type(cfg) == "table" then
+				return cfg
+			end
+		end
+		return nil
+	end
+
+	local function getUltraNodes()
+		local pg = lp and lp:FindFirstChild("PlayerGui")
+		local mg = pg and pg:FindFirstChild("MainGui")
+		local ultra = mg and mg:FindFirstChild("UltraMiniGame")
+		if not ultra then
+			return nil
+		end
+		return {
+			Root = ultra,
+			Osu = ultra:FindFirstChild("Osu"),
+			BossFightBar = ultra:FindFirstChild("BossFightBar"),
+			UltraClick = ultra:FindFirstChild("UltraClick"),
+		}
+	end
+
+	-- ============================================================
+	-- 1. 自动通关核心（真实试炼与本地模拟通用）
+	-- ============================================================
+	local FAKE_SPACE_INPUT = {
+		UserInputType = Enum.UserInputType.Keyboard,
+		KeyCode = Enum.KeyCode.Space,
+	}
+
+	local VirtualInputManager = nil
+	pcall(function()
+		VirtualInputManager = game:GetService("VirtualInputManager")
+	end)
+
+	local function fireTrialSpace()
+		if VirtualInputManager then
+			pcall(function()
+				VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+				VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+			end)
+			return
+		end
+		if type(getconnections) == "function" then
+			for _, conn in ipairs(getconnections(UserInputService.InputBegan)) do
+				local okF, fn = pcall(function()
+					return conn.Function
+				end)
+				if okF and type(fn) == "function" then
+					local okE, env = pcall(getfenv, fn)
+					local sc = (okE and type(env) == "table") and env.script or nil
+					if sc and sc.Name == "TrialBoss" then
+						pcall(fn, FAKE_SPACE_INPUT, false)
+					end
+				end
+			end
+		end
+	end
+
+	local function tapOsuButton(btn: Instance)
+		if type(firesignal) == "function" then
+			local ok = pcall(firesignal, (btn :: any).MouseButton1Down)
+			if ok then
+				return
+			end
+		end
+		if type(getconnections) == "function" then
+			for _, conn in ipairs(getconnections((btn :: any).MouseButton1Down)) do
+				pcall(function()
+					if type(conn.Function) == "function" then
+						conn.Function()
+					end
+				end)
+			end
+		end
+	end
+
+	local osuSchedule: { [Instance]: number } = setmetatable({}, { __mode = "k" }) :: any
+	local osuClicked: { [Instance]: boolean } = setmetatable({}, { __mode = "k" }) :: any
+	local barSamples: { { t: number, x: number } } = {}
+	local lastTimingClickAt = 0
+	local lastHitboxLeft: number? = nil
+	local lastJudgeX: number? = nil
+	local lastBlockClickAt = 0
+
+	local function sampleCursorAt(targetT: number, fallbackX: number): number
+		local n = #barSamples
+		if n == 0 then
+			return fallbackX
+		end
+		if targetT <= barSamples[1].t then
+			return barSamples[1].x
+		end
+		for i = n, 2, -1 do
+			local a = barSamples[i - 1]
+			local b = barSamples[i]
+			if targetT >= a.t and targetT <= b.t then
+				local span = b.t - a.t
+				if span <= 1e-6 then
+					return b.x
+				end
+				local alpha = (targetT - a.t) / span
+				return a.x + (b.x - a.x) * alpha
+			end
+		end
+		return barSamples[n].x
+	end
+
+	local autoConn = RunService.RenderStepped:Connect(function()
+		if Config.Get("AutoAllBossGames") ~= true and Config.Get("AutoWrathfulVajra") ~= true then
+			if #barSamples > 0 then
+				table.clear(barSamples)
+			end
+			lastHitboxLeft = nil
+			return
+		end
+
+		local nodes = getUltraNodes()
+		if not nodes or not nodes.Root.Visible then
+			if #barSamples > 0 then
+				table.clear(barSamples)
+			end
+			lastHitboxLeft = nil
+			return
+		end
+
+		local now = os.clock()
+
+		-- (A) Osu 圆圈自动点击
+		local osu = nodes.Osu
+		if osu then
+			for _, child in ipairs(osu:GetChildren()) do
+				if child.Name == "TrialCircle" and child:IsA("GuiButton") and child.Visible then
+					if not osuClicked[child] then
+						local fireAt = osuSchedule[child]
+						if not fireAt then
+							fireAt = now + 0.11 + math.random() * 0.08
+							osuSchedule[child] = fireAt
+						elseif now >= fireAt then
+							osuClicked[child] = true
+							tapOsuButton(child)
+						end
+					end
+				end
+			end
+		end
+
+		-- (B) Timing 节奏条精确命中（结合实测 0.022s 输入延迟与中心穿越检测）
+		local bfb = nodes.BossFightBar
+		if bfb and bfb.Visible then
+			local bar = bfb:FindFirstChild("Bar")
+			local hb = bfb:FindFirstChild("Hitbox")
+			if bar and bar:IsA("GuiObject") and hb and hb:IsA("GuiObject") then
+				local visCenter = bar.Position.X.Scale + (0.5 - bar.AnchorPoint.X) * bar.Size.X.Scale
+				table.insert(barSamples, { t = now, x = visCenter })
+				while #barSamples > 20 and (now - barSamples[1].t) > 0.25 do
+					table.remove(barSamples, 1)
+				end
+
+				local hbW = hb.Size.X.Scale
+				local hbLeft = hb.Position.X.Scale - hb.AnchorPoint.X * hbW
+				local hbCenter = hbLeft + hbW * 0.5
+				if #barSamples >= 2 and (now - barSamples[1].t) >= 0.04 then
+					local judgeX = sampleCursorAt(now - 0.022, visCenter)
+					local prevX = lastJudgeX
+					lastJudgeX = judgeX
+
+					local nearCenter = math.abs(judgeX - hbCenter) <= (hbW * 0.36)
+					local crossedCenter = (prevX ~= nil)
+						and ((prevX <= hbCenter and judgeX >= hbCenter) or (prevX >= hbCenter and judgeX <= hbCenter))
+						and (math.abs(judgeX - prevX) <= 0.22)
+					local hitboxChanged = (lastHitboxLeft == nil) or (math.abs(hbLeft - lastHitboxLeft) > 0.002)
+
+					if nearCenter or crossedCenter then
+						if (hitboxChanged and (now - lastTimingClickAt) >= 0.08) or (now - lastTimingClickAt) >= 0.35 then
+							lastTimingClickAt = now
+							lastHitboxLeft = hbLeft
+							fireTrialSpace()
+						end
+					end
+				end
+			end
+		else
+			if #barSamples > 0 then
+				table.clear(barSamples)
+			end
+			lastHitboxLeft = nil
+			lastJudgeX = nil
+		end
+
+		-- (C) Block 拼力狂点格挡
+		local uc = nodes.UltraClick
+		local ucBtn = uc and uc:FindFirstChild("Button")
+		if ucBtn and ucBtn:IsA("GuiObject") and ucBtn.Visible then
+			if (now - lastBlockClickAt) >= 0.056 then
+				lastBlockClickAt = now
+				fireTrialSpace()
+			end
+		end
+	end)
+	janitor:AddConnection(autoConn)
+
+	-- ============================================================
+	-- 2. 本地模拟测试（不消耗任何东西，完整 T1/T2/T3 三阶段互动）
+	-- ============================================================
+	local simActive = false
+	local simToken = 0
+	local simHbConn: RBXScriptConnection? = nil
+	local simPrevAuto: boolean? = nil
+
+	local function ensureLocalActionBridge(trialAction: Instance)
+		if genv.__HW_VajraHookInstalled then
+			return true
+		end
+		if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
+			return false
+		end
+		genv.__HW_VajraHookInstalled = true
+		local wrap = (type(newcclosure) == "function") and newcclosure or function(f)
+			return f
+		end
+		local oldNamecall
+		oldNamecall = hookmetamethod(game, "__namecall", wrap(function(self, ...)
+			local handler = genv.__HW_VajraActionHandler
+			if handler and self == trialAction then
+				local m = getnamecallmethod()
+				if m == "FireServer" then
+					local args = { ... }
+					task.spawn(handler, table.unpack(args))
+					return nil
+				end
+			end
+			return oldNamecall(self, ...)
+		end))
+		return true
+	end
+
+	local function stopSimulation(notify: boolean?)
+		if not simActive then
+			return
+		end
+		simActive = false
+		simToken += 1
+		genv.__HW_VajraToken = simToken
+		genv.__HW_VajraActionHandler = nil
+
+		if simHbConn then
+			simHbConn:Disconnect()
+			simHbConn = nil
+		end
+
+		if simPrevAuto ~= nil then
+			local restoreVal = simPrevAuto
+			simPrevAuto = nil
+			pcall(function()
+				Config.Set("AutoWrathfulVajra", restoreVal, true)
+			end)
+		end
+
+		local trialEvent = getTrialRemotes()
+		if trialEvent and type(firesignal) == "function" then
+			pcall(function()
+				firesignal(trialEvent.OnClientEvent, "End")
+			end)
+		end
+
+		local myTok = simToken
+		task.delay(0.1, function()
+			if simToken == myTok and lp then
+				pcall(function()
+					lp:SetAttribute("InTrial", false)
+				end)
+			end
+		end)
+
+		if notify then
+			UI.ShowNotification("怒目金刚测试", "已结束测试。", "INFO", 2.5)
+		end
+	end
+
+	local function startSimulation(tierOverride: any)
+		if simActive then
+			stopSimulation(true)
+			return
+		end
+
+		if type(firesignal) ~= "function" then
+			UI.ShowNotification("怒目金刚测试", "当前执行器不支持本地事件模拟（缺少 firesignal）。", "ERROR", 4)
+			return
+		end
+
+		local trialEvent, trialAction = getTrialRemotes()
+		local cfg = getVajraConfig()
+		if not (trialEvent and trialAction and cfg) then
+			UI.ShowNotification("怒目金刚测试", "未找到怒目金刚配置或事件。", "WARN", 4)
+			return
+		end
+
+		if not ensureLocalActionBridge(trialAction) then
+			UI.ShowNotification("怒目金刚测试", "当前执行器不支持本地事件拦截，已取消测试。", "WARN", 4)
+			return
+		end
+
+		local tierChoice = tierOverride or 1
+		local tierIdx = tonumber(tierChoice) or TIER_MAP[tostring(tierChoice)] or 1
+		tierIdx = math.clamp(tierIdx, 1, #(cfg.Tier or { 1 }))
+		local tier = cfg.Tier[tierIdx]
+
+		simActive = true
+		simToken += 1
+		local myToken = simToken
+		genv.__HW_VajraToken = myToken
+
+		-- 与白虎/恩佐测试保持一致：测试自动临时开启通关开关，结束自动恢复
+		simPrevAuto = (Config.Get("AutoWrathfulVajra") == true)
+		if not simPrevAuto then
+			pcall(function()
+				Config.Set("AutoWrathfulVajra", true, true)
+			end)
+		end
+
+		local maxHP = cfg.PlayerHP or 2000
+		local bossMaxHP = cfg.BossHP or 100000
+		local hp = maxHP
+		local bossHP = bossMaxHP
+		local blocks = 0
+		local blocksToWin = cfg.BlocksToWin or 3
+		local phase = "Intro"
+		local timingHits = 0
+		local timingNeed = cfg.TimingHits or 10
+		local clicks = 0
+		local clicksNeed = cfg.Clicks or 100
+		local blockDone = false
+		local circleSeq = 0
+
+		local function syncAttrs()
+			if not lp then
+				return
+			end
+			lp:SetAttribute("TrialMaxHP", maxHP)
+			lp:SetAttribute("TrialHP", math.max(0, math.floor(hp + 0.5)))
+			lp:SetAttribute("TrialBossMaxHP", bossMaxHP)
+			lp:SetAttribute("TrialBossHP", math.max(0, math.floor(bossHP + 0.5)))
+			lp:SetAttribute("TrialClicks", clicks)
+		end
+
+		local function finishSim(isWin: boolean)
+			if not simActive or simToken ~= myToken or phase == "Over" then
+				return
+			end
+			phase = "Over"
+			if simHbConn then
+				simHbConn:Disconnect()
+				simHbConn = nil
+			end
+			genv.__HW_VajraActionHandler = nil
+			task.delay(2.5, function()
+				if simToken == myToken then
+					stopSimulation(false)
+				end
+			end)
+			pcall(function()
+				firesignal(trialEvent.OnClientEvent, "Over", { Win = isWin })
+			end)
+			pcall(function()
+				if isWin then
+					UI.ShowNotification("怒目金刚测试", ("T%d 已通关！"):format(tierIdx), "SUCCESS", 3)
+				else
+					UI.ShowNotification("怒目金刚测试", ("T%d 挑战失败。"):format(tierIdx), "WARN", 3)
+				end
+			end)
+		end
+
+		-- 用纯 Lua 队列接收 __namecall 转发的事件，再由 Identity 8 的 Heartbeat 消费，避免 Identity 2 权限不足
+		local actionQueue: { { any } } = {}
+		local function processAction(action: any, payload: any)
+			if not simActive or simToken ~= myToken or phase == "Over" then
+				return
+			end
+			if action == "Osu" then
+				hp = math.min(maxHP, hp + (tier.OsuHeal or 80))
+				bossHP = math.max(0, bossHP - 650)
+				syncAttrs()
+				if bossHP <= 0 then
+					finishSim(true)
+				end
+			elseif action == "OsuMiss" then
+				hp = math.max(0, hp - (tier.OsuMiss or 40))
+				syncAttrs()
+				if hp <= 0 then
+					finishSim(false)
+				end
+			elseif action == "Timing" and type(payload) == "table" then
+				if payload.Hit then
+					timingHits += 1
+					hp = math.min(maxHP, hp + (tier.TimingHeal or 80))
+					bossHP = math.max(0, bossHP - (tier.TimingDamage or 1500))
+					syncAttrs()
+					if bossHP <= 0 then
+						finishSim(true)
+					end
+				else
+					hp = math.max(0, hp - (tier.TimingMiss or 200))
+					syncAttrs()
+					if hp <= 0 then
+						finishSim(false)
+					end
+				end
+			elseif action == "Click" then
+				if phase == "Block" and not blockDone then
+					clicks += 1
+					if lp then
+						lp:SetAttribute("TrialClicks", clicks)
+					end
+					if clicks >= clicksNeed then
+						blockDone = true
+					end
+				end
+			end
+		end
+
+		genv.__HW_VajraActionHandler = function(action, payload)
+			if simActive and simToken == myToken and phase ~= "Over" then
+				table.insert(actionQueue, { action, payload })
+			end
+		end
+
+		if lp then
+			lp:SetAttribute("InTrial", true)
+		end
+		syncAttrs()
+
+		local introTime = 3
+		firesignal(trialEvent.OnClientEvent, "Start", {
+			Boss = cfg.BossName or BOSS_NAME,
+			Tier = tierIdx,
+			MaxHP = maxHP,
+			BossMaxHP = bossMaxHP,
+			IntroTime = introTime,
+		})
+
+		pcall(UI.ShowNotification, "怒目金刚测试", ("已开始 T%d 本地测试，再次点击可退出。"):format(tierIdx), "INFO", 2.5)
+
+		simHbConn = RunService.Heartbeat:Connect(function(dt)
+			if not simActive or simToken ~= myToken or phase == "Over" then
+				return
+			end
+			if #actionQueue > 0 then
+				local batch = actionQueue
+				actionQueue = {}
+				for _, item in ipairs(batch) do
+					processAction(item[1], item[2])
+					if not simActive or simToken ~= myToken or phase == "Over" then
+						return
+					end
+				end
+			end
+			if phase == "Osu" or phase == "Timing" then
+				hp = math.max(0, hp - (tier.Drain or 80) * dt)
+				if lp then
+					lp:SetAttribute("TrialHP", math.floor(hp + 0.5))
+				end
+				if hp <= 0 then
+					finishSim(false)
+				end
+			end
+		end)
+
+		task.spawn(function()
+			local function alive(): boolean
+				return simActive and simToken == myToken and phase ~= "Over"
+			end
+
+			local function waitSec(sec: number)
+				local tEnd = os.clock() + sec
+				while alive() and os.clock() < tEnd do
+					task.wait(0.05)
+				end
+			end
+
+			local function buildChain()
+				local count = math.random(tier.ChainMin or 6, tier.ChainMax or 7)
+				local x = 0.22 + math.random() * 0.56
+				local y = 0.24 + math.random() * 0.48
+				local ang = math.random() * math.pi * 2
+				local list = {}
+				for i = 1, count do
+					circleSeq += 1
+					table.insert(list, {
+						Id = circleSeq,
+						N = i,
+						X = x,
+						Y = y,
+						At = (i - 1) * (tier.OsuInterval or 0.5),
+						Life = tier.OsuLife or 1.4,
+					})
+					ang += (math.random() - 0.5) * 1.3
+					local step = 0.11 + math.random() * 0.08
+					local nx = x + math.cos(ang) * step
+					local ny = y + math.sin(ang) * step
+					if nx < 0.16 or nx > 0.84 then
+						ang = math.pi - ang
+						nx = math.clamp(x + math.cos(ang) * step, 0.16, 0.84)
+					end
+					if ny < 0.20 or ny > 0.76 then
+						ang = -ang
+						ny = math.clamp(y + math.sin(ang) * step, 0.20, 0.76)
+					end
+					x, y = nx, ny
+				end
+				return list
+			end
+
+			waitSec(introTime + 0.75)
+
+			local round = 0
+			while alive() do
+				round += 1
+
+				phase = "Osu"
+				firesignal(trialEvent.OnClientEvent, "Phase", { Name = "Osu" })
+				for _ = 1, 2 do
+					if not alive() then
+						break
+					end
+					local chain = buildChain()
+					firesignal(trialEvent.OnClientEvent, "Chain", chain)
+					local chainDur = (#chain - 1) * (tier.OsuInterval or 0.5) + (tier.OsuLife or 1.4) + 0.35
+					waitSec(chainDur)
+				end
+				if not alive() then
+					break
+				end
+
+				phase = "Timing"
+				timingHits = 0
+				firesignal(trialEvent.OnClientEvent, "Phase", {
+					Name = "Timing",
+					BarSpeed = tier.BarSpeed or 1.8,
+					HitboxW = tier.HitboxW or 0.11,
+					MinGap = 0.25,
+					Hits = timingNeed,
+				})
+				local timingEnd = os.clock() + (cfg.TimingTime or 30)
+				while alive() and timingHits < timingNeed and os.clock() < timingEnd do
+					task.wait(0.05)
+				end
+				if not alive() then
+					break
+				end
+
+				local side = (round % 2 == 1) and "R" or "L"
+				phase = "Punch"
+				firesignal(trialEvent.OnClientEvent, "Phase", {
+					Name = "Punch",
+					Side = side,
+					Windup = cfg.PunchWindup or 2,
+				})
+				waitSec(cfg.PunchWindup or 2)
+				if not alive() then
+					break
+				end
+
+				phase = "Block"
+				clicks = 0
+				blockDone = false
+				if lp then
+					lp:SetAttribute("TrialClicks", 0)
+				end
+				local clickWinTime = cfg.ClickWindow or 18
+				firesignal(trialEvent.OnClientEvent, "Phase", {
+					Name = "Block",
+					Side = side,
+					Clicks = clicksNeed,
+					Cooldown = cfg.ClickCooldown or 0.05,
+					Time = clickWinTime,
+				})
+				local blockEnd = os.clock() + clickWinTime
+				while alive() and not blockDone and os.clock() < blockEnd do
+					task.wait(0.05)
+				end
+				if not alive() then
+					break
+				end
+
+				local wonBlock = blockDone or (clicks >= clicksNeed)
+				if wonBlock then
+					blocks += 1
+					hp = math.min(maxHP, hp + (tier.BlockHeal or 300))
+					bossHP = math.max(0, bossHP - (tier.BlockDamage or 15000))
+					syncAttrs()
+					firesignal(trialEvent.OnClientEvent, "BlockResult", {
+						Side = side,
+						Win = true,
+						Blocks = blocks,
+						Need = blocksToWin,
+					})
+				else
+					hp = math.max(0, hp - (tier.PunchDamage or 600))
+					syncAttrs()
+					firesignal(trialEvent.OnClientEvent, "BlockResult", {
+						Side = side,
+						Win = false,
+						Blocks = blocks,
+						Need = blocksToWin,
+					})
+				end
+
+				if hp <= 0 then
+					waitSec(1.2)
+					finishSim(false)
+					break
+				elseif bossHP <= 0 or blocks >= blocksToWin then
+					waitSec(1.5)
+					finishSim(true)
+					break
+				end
+
+				waitSec(cfg.PunchGap or 3)
+			end
+		end)
+	end
+
+	genv.HW_VajraTest = startSimulation
+	genv.HW_VajraStop = function()
+		stopSimulation(true)
+	end
+	genv.HW_VajraActive = function()
+		return simActive
+	end
+
+	janitor:AddCleanup(function()
+		stopSimulation(false)
+		genv.HW_VajraTest = nil
+		genv.HW_VajraStop = nil
+		genv.HW_VajraActive = nil
+	end)
+end
+
+return WrathfulVajra
 end)
 
 __def("main", function(__req)
@@ -18744,12 +23425,15 @@ local FEATURE_MODULES = {
 	"features/Fishing",
 	"features/TargetedFishing",
 	"features/BossAndMinigames",
+	"features/WhiteTigerParkour",
+	"features/WrathfulVajra",
 	"features/ServerHop",
 	"features/VisualsAndESP",
 	"features/RodSkin",
 	"features/LocalItems",
 	"features/BarSkin",
 	"features/ProfilesAndMisc",
+	"features/AdminPatrol",
 }
 
 for _, modName in ipairs(FEATURE_MODULES) do
