@@ -8205,39 +8205,47 @@ function BossAndMinigames.Init(ctx)
 	end)
 
 	-- ============================================================
-	-- 5. Enzo / Dragon Minigame Bot + Local Simulation Test
+	-- 5. Enzo / Dragon Minigame Bot (统一采用怒目金刚 Timing 回溯+中心穿越算法)
 	-- ============================================================
 	do
-		local WIN = 0.50
-		local LEAD = 0.006
-		local MIN_GAP = 0.10
-		local N = 6
-
-		local sT = table.create(N, 0)
-		local sDx = table.create(N, 0)
-		local sCnt = 0
-		local sHead = 0
-		local armed = true
-		local lastClick = 0
-		local lastDx: number? = nil
-		local lastV: number? = nil
+		local barSamples: { { t: number, x: number } } = {}
+		local lastTimingClickAt = 0
+		local lastHitboxLeft: number? = nil
+		local lastJudgeX: number? = nil
+		local lastVisX: number? = nil
 		local lastMoveAt = 0
-		local lastBarX: number? = nil
-		local lastMoveDx: number? = nil
-
-		local function resetMotionSamples()
-			sCnt = 0
-			sHead = 0
-			lastDx = nil
-			lastV = nil
-			armed = true
-		end
 
 		local function resetAllEnzoState()
-			resetMotionSamples()
+			if #barSamples > 0 then
+				table.clear(barSamples)
+			end
+			lastHitboxLeft = nil
+			lastJudgeX = nil
+			lastVisX = nil
 			lastMoveAt = 0
-			lastBarX = nil
-			lastMoveDx = nil
+		end
+
+		local function sampleCursorAt(targetT: number, fallbackX: number): number
+			local n = #barSamples
+			if n == 0 then
+				return fallbackX
+			end
+			if targetT <= barSamples[1].t then
+				return barSamples[1].x
+			end
+			for i = n, 2, -1 do
+				local a = barSamples[i - 1]
+				local b = barSamples[i]
+				if targetT >= a.t and targetT <= b.t then
+					local span = b.t - a.t
+					if span <= 1e-6 then
+						return b.x
+					end
+					local alpha = (targetT - a.t) / span
+					return a.x + (b.x - a.x) * alpha
+				end
+			end
+			return barSamples[n].x
 		end
 
 		local fishingRef: any = nil
@@ -8270,9 +8278,9 @@ function BossAndMinigames.Init(ctx)
 		end
 
 		if RunService then
-			Janitor:AddConnection(RunService.Heartbeat:Connect(function()
+			Janitor:AddConnection(RunService.RenderStepped:Connect(function()
 				if not UI.IsRunning() or not isEnzoAutoOn() then
-					if sCnt > 0 or lastDx ~= nil or lastBarX ~= nil then
+					if #barSamples > 0 or lastHitboxLeft ~= nil or lastVisX ~= nil then
 						resetAllEnzoState()
 					end
 					return
@@ -8303,120 +8311,62 @@ function BossAndMinigames.Init(ctx)
 					return
 				end
 
-				local hw = hitBoxRef.AbsoluteSize.X
-				if hw < 2 then
+				local hbW = hitBoxRef.Size.X.Scale
+				if hbW <= 0.001 then
 					resetAllEnzoState()
 					return
 				end
-				local barX = barObjRef.AbsolutePosition.X
-				local hcx = hitBoxRef.AbsolutePosition.X + hw * 0.5
-				local bcx = barX + barObjRef.AbsoluteSize.X * 0.5
-				local dx = bcx - hcx
-				local halfWin = hw * WIN
-				local t = os.clock()
 
-				if lastBarX == nil then
-					lastBarX = barX
-					lastMoveDx = dx
-					lastMoveAt = t
-				elseif math.abs(barX - lastBarX) > 0.25 or (lastMoveDx ~= nil and math.abs(dx - lastMoveDx) > 0.25) then
-					lastBarX = barX
-					lastMoveDx = dx
-					lastMoveAt = t
-				elseif (t - lastMoveAt) > 0.45 then
-					resetMotionSamples()
-					return
-				end
+				local now = os.clock()
+				local visCenter = barObjRef.Position.X.Scale + (0.5 - barObjRef.AnchorPoint.X) * barObjRef.Size.X.Scale
 
-				sHead = sHead % N + 1
-				sT[sHead] = t
-				sDx[sHead] = dx
-				if sCnt < N then
-					sCnt = sCnt + 1
-				end
-
-				local v = 0
-				if sCnt >= 2 then
-					local n = 0
-					local s1 = 0
-					local sd = 0
-					local stt = 0
-					local std = 0
-					local start = (sHead - sCnt) % N + 1
-					local t0 = sT[start]
-					for k = 0, sCnt - 1 do
-						local idx = (start + k - 1) % N + 1
-						local d = sT[idx] - t0
-						n = n + 1
-						s1 = s1 + d
-						sd = sd + sDx[idx]
-						stt = stt + d * d
-						std = std + d * sDx[idx]
+				if lastVisX == nil or math.abs(visCenter - lastVisX) > 1e-4 then
+					lastVisX = visCenter
+					lastMoveAt = now
+				elseif (now - lastMoveAt) > 0.45 then
+					if #barSamples > 0 then
+						table.clear(barSamples)
 					end
-					local den = n * stt - s1 * s1
-					if math.abs(den) > 1e-7 then
-						v = (n * std - s1 * sd) / den
-					end
-					if math.abs(v) > 4000 then
-						v = 0
-					end
-				end
-
-				if lastV and v * lastV < -1 then
-					sCnt = 0
-					lastV = v
-					return
-				end
-				lastV = v
-
-				if lastDx and math.abs(dx - lastDx) > 40 then
-					sCnt = 0
-					lastDx = dx
-					armed = true
-					return
-				end
-				lastDx = dx
-
-				if not armed then
-					if (math.abs(dx) > halfWin * 1.35 and dx * v > 0) or (t - lastClick > 0.9) then
-						armed = true
-					end
-				end
-				if not armed then
-					return
-				end
-				if (t - lastClick) < MIN_GAP then
+					lastJudgeX = nil
 					return
 				end
 
-				local lead = LEAD
-				local ov = genv.HW_EnzoLead
+				table.insert(barSamples, { t = now, x = visCenter })
+				while #barSamples > 20 and (now - barSamples[1].t) > 0.25 do
+					table.remove(barSamples, 1)
+				end
+
+				local hbLeft = hitBoxRef.Position.X.Scale - hitBoxRef.AnchorPoint.X * hbW
+				local hbCenter = hbLeft + hbW * 0.5
+
+				local isSim = (enzoSim ~= nil and enzoSim.IsActive())
+				local backtrack = isSim and 0.042 or 0.022
+				local ov = genv.HW_EnzoBacktrack or genv.HW_EnzoLead
 				if type(ov) == "number" then
-					lead = math.clamp(ov, 0, 0.12)
+					backtrack = math.clamp(ov, 0, 0.12)
 				end
 
-				local pred = dx + v * lead
-				local winF = 0.5
-				if sCnt >= 4 and math.abs(v) > 50 then
-					winF = 0.7
-				end
-				local fire = math.abs(pred) <= halfWin * winF
-				-- B24: explicit non-zero guard before (-dx / v)
-				if not fire and math.abs(v) > 50 and math.abs(dx) <= halfWin * 3 then
-					local ideal = (-dx / v) - lead
-					if ideal >= 0 and ideal <= 0.018 then
-						fire = true
+				if #barSamples >= 2 and (now - barSamples[1].t) >= math.max(0.04, backtrack) then
+					local judgeX = sampleCursorAt(now - backtrack, visCenter)
+					local prevX = lastJudgeX
+					lastJudgeX = judgeX
+
+					local nearCenter = math.abs(judgeX - hbCenter) <= (hbW * 0.36)
+					local crossedCenter = (prevX ~= nil)
+						and ((prevX <= hbCenter and judgeX >= hbCenter) or (prevX >= hbCenter and judgeX <= hbCenter))
+						and (math.abs(judgeX - prevX) <= 0.22)
+					local hitboxChanged = (lastHitboxLeft == nil) or (math.abs(hbLeft - lastHitboxLeft) > 0.002)
+
+					if nearCenter or crossedCenter then
+						if (hitboxChanged and (now - lastTimingClickAt) >= 0.08) or (now - lastTimingClickAt) >= 0.35 then
+							lastTimingClickAt = now
+							lastHitboxLeft = hbLeft
+							local err = judgeX - hbCenter
+							genv.HW_EnzoFire = { dx = err, v = 0, pred = err }
+							clickMouse()
+						end
 					end
 				end
-				if not fire then
-					return
-				end
-
-				armed = false
-				lastClick = t
-				sCnt = 0
-				genv.HW_EnzoFire = { dx = dx, v = v, pred = pred }
-				task.spawn(clickMouse)
 			end))
 		end
 
@@ -12073,7 +12023,7 @@ function ProfilesAndMisc.Init(ctx)
 	credCard.LayoutOrder = 21
 
 	local photoToken = 0
-	local function setAuthorPhotoVisible(vis: boolean)
+	local function setAuthorPhotoState(vis: boolean)
 		pcall(function()
 			local lp = ctx.Services and ctx.Services.GetLocalPlayer() or game:GetService("Players").LocalPlayer
 			local pg = lp and lp:FindFirstChild("PlayerGui")
@@ -12081,13 +12031,23 @@ function ProfilesAndMisc.Init(ctx)
 			local img = mg and mg:FindFirstChild("ImageLabel")
 			if img and img:IsA("GuiObject") then
 				img.Visible = vis
+				local snd = img:FindFirstChild("flashbang")
+				if snd and snd:IsA("Sound") then
+					if vis then
+						snd:Stop()
+						snd.TimePosition = 0
+						snd:Play()
+					else
+						snd:Stop()
+					end
+				end
 			end
 		end)
 	end
 
 	Janitor:AddCleanup(function()
 		photoToken += 1
-		setAuthorPhotoVisible(false)
+		setAuthorPhotoState(false)
 	end)
 
 	UI.CreateButtonRow(credCard, "作者的私房照", "作者私房照", "查看", function()
@@ -12102,9 +12062,22 @@ function ProfilesAndMisc.Init(ctx)
 		photoToken += 1
 		local myToken = photoToken
 		img.Visible = true
+		local snd = img:FindFirstChild("flashbang")
+		if snd and snd:IsA("Sound") then
+			pcall(function()
+				snd:Stop()
+				snd.TimePosition = 0
+				snd:Play()
+			end)
+		end
 		task.delay(5, function()
 			if photoToken == myToken and img and img.Parent then
 				img.Visible = false
+				if snd and snd.Parent and snd:IsA("Sound") then
+					pcall(function()
+						snd:Stop()
+					end)
+				end
 			end
 		end)
 	end)
