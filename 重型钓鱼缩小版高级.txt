@@ -893,6 +893,7 @@ local DEFAULTS = {
 	AutoWhiteTigerParkour = false,
 	AutoWhiteTigerTicket = false,
 	AutoWhiteTigerVajraLoop = false,
+	AutoVajraTicket = false,
 	AutoWrathfulVajra = false,
 	BossDifficulty = "简单",
 	SelectedBoss = "Enzo",
@@ -948,6 +949,8 @@ local DEFAULTS = {
 	Fullbright = false,
 	PerformanceMode = false,
 	HideGameUI = false,
+	StealthMode = false,
+	HidePlayerNames = false,
 
 	AntiAFK = true,
 	AdminPatrolAlert = true,
@@ -2567,7 +2570,7 @@ local function createDraggable(target, dragArea, janitor)
 	return state
 end
 
-local function buildNotificationSystem(screenGui, tweenSvc, isRunningFn)
+local function buildNotificationSystem(screenGui, tweenSvc, isRunningFn, isSuppressedFn)
 	local M = Theme.M
 	local Colors = Theme.Colors
 
@@ -2588,8 +2591,23 @@ local function buildNotificationSystem(screenGui, tweenSvc, isRunningFn)
 	local MAX_NOTIF_CARDS = 6
 	local activeCards = {}
 
+	local function clearAllNotifications()
+		for i = #activeCards, 1, -1 do
+			local c = activeCards[i]
+			activeCards[i] = nil
+			if c and c.Parent then
+				pcall(function()
+					c:Destroy()
+				end)
+			end
+		end
+	end
+
 	local function showNotification(title, text, notifType, duration)
 		if not isRunningFn() then
+			return
+		end
+		if type(isSuppressedFn) == "function" and isSuppressedFn() then
 			return
 		end
 		for i = #activeCards, 1, -1 do
@@ -2675,7 +2693,7 @@ local function buildNotificationSystem(screenGui, tweenSvc, isRunningFn)
 		end)
 	end
 
-	return notifContainer, showNotification
+	return notifContainer, showNotification, clearAllNotifications
 end
 
 local function buildFloatingCrescent(screenGui, janitor, tweenSvc, onClick)
@@ -3050,6 +3068,7 @@ function Framework.Init(deps)
 	local screenGui = Instance.new("ScreenGui")
 	screenGui.Name = "IdenticalHeavyweightFishing"
 	screenGui.ResetOnSpawn = false
+	screenGui.DisplayOrder = 100
 	screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	Compat.AttachGui(screenGui)
 	if janitor then
@@ -3060,22 +3079,224 @@ function Framework.Init(deps)
 		end)
 	end
 
-	local notifContainer, showNotification = buildNotificationSystem(screenGui, tweenSvc, function()
+	local notifContainer, showNotification, clearAllNotifications = buildNotificationSystem(screenGui, tweenSvc, function()
 		return isRunning
+	end, function()
+		return configMod ~= nil and configMod.Get("StealthMode") == true
 	end)
 
 	local chrome = buildWindowChrome(screenGui, janitor)
 	local mainFrame = chrome.mainFrame
 	local floatingCrescent = nil
+	local audioRestoreRow = nil
+	local audioRestoreConns = {}
 
-	local function toggleVisibility()
-		mainFrame.Visible = not mainFrame.Visible
-		if floatingCrescent then
-			floatingCrescent.Visible = not mainFrame.Visible
+	local function getGameAudioContainer()
+		local pg = Services.GetPlayerGui()
+		local mg = pg and pg:FindFirstChild("MainGui")
+		local menu = mg and mg:FindFirstChild("Menu")
+		local settings = menu and menu:FindFirstChild("Settings")
+		local sMenu = settings and settings:FindFirstChild("Menu")
+		return sMenu and sMenu:FindFirstChild("Audio") or nil
+	end
+
+	local function destroyAudioRestoreRow()
+		for i = #audioRestoreConns, 1, -1 do
+			local c = audioRestoreConns[i]
+			audioRestoreConns[i] = nil
+			pcall(function()
+				c:Disconnect()
+			end)
+		end
+		if audioRestoreRow then
+			pcall(function()
+				audioRestoreRow:Destroy()
+			end)
+			audioRestoreRow = nil
+		end
+		local audio = getGameAudioContainer()
+		if audio then
+			for _, child in ipairs(audio:GetChildren()) do
+				if child.Name == "HW_ShowFloatingRow" then
+					pcall(function()
+						child:Destroy()
+					end)
+				end
+			end
 		end
 	end
 
+	local syncStealthVisibility
+
+	local function ensureAudioRestoreRow()
+		local audio = getGameAudioContainer()
+		if not audio then
+			return nil
+		end
+		if audioRestoreRow and audioRestoreRow.Parent == audio then
+			return audioRestoreRow
+		end
+		destroyAudioRestoreRow()
+
+		local row = nil
+		local btn = nil
+		local template = audio:FindFirstChild("ChooseBGM") or audio:FindFirstChild("RandomBGM")
+		if template and template:IsA("Frame") then
+			local okClone, cloned = pcall(function()
+				return template:Clone()
+			end)
+			if okClone and cloned then
+				for _, d in ipairs(cloned:GetDescendants()) do
+					if d:IsA("BaseScript") then
+						d:Destroy()
+					end
+				end
+				row = cloned
+				row.Name = "HW_ShowFloatingRow"
+				row.LayoutOrder = 99
+				row.Visible = false
+
+				local rowTitle = row:FindFirstChild("Title")
+				if rowTitle and rowTitle:IsA("TextLabel") then
+					rowTitle.Text = "悬浮窗"
+					rowTitle.Size = UDim2.new(0.56, 0, 0.81886, 0)
+				end
+
+				local rowBtn = row:FindFirstChild("Button")
+				if rowBtn and rowBtn:IsA("GuiButton") then
+					btn = rowBtn
+					btn.Size = UDim2.new(0.35, 0, 0.62, 0)
+					local btnTitle = btn:FindFirstChild("Title")
+					if btnTitle and btnTitle:IsA("TextLabel") then
+						btnTitle.Text = "显示悬浮窗"
+						btnTitle.Size = UDim2.new(0.86, 0, 0.72, 0)
+					elseif btn:IsA("TextButton") then
+						btn.Text = "显示悬浮窗"
+					end
+				end
+				row.Parent = audio
+			end
+		end
+
+		if not row then
+			row = Instance.new("Frame")
+			row.Name = "HW_ShowFloatingRow"
+			row.LayoutOrder = 99
+			row.Size = UDim2.new(0.965, 0, 0.145, 0)
+			row.BackgroundColor3 = Color3.fromRGB(100, 100, 100)
+			row.BackgroundTransparency = 0.1
+			row.BorderSizePixel = 0
+			row.Visible = false
+			makeCorner(row, 8)
+			makeStroke(row, Color3.fromRGB(255, 255, 255), 1)
+
+			local lbl = Instance.new("TextLabel")
+			lbl.Name = "Title"
+			lbl.Size = UDim2.new(0.56, 0, 0.82, 0)
+			lbl.Position = UDim2.new(0.04, 0, 0.09, 0)
+			lbl.BackgroundTransparency = 1
+			lbl.Font = Enum.Font.GothamBold
+			lbl.Text = "悬浮窗"
+			lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+			lbl.TextScaled = true
+			lbl.TextXAlignment = Enum.TextXAlignment.Left
+			lbl.Parent = row
+
+			btn = Instance.new("TextButton")
+			btn.Name = "Button"
+			btn.Size = UDim2.new(0.35, 0, 0.64, 0)
+			btn.Position = UDim2.new(0.62, 0, 0.18, 0)
+			btn.BackgroundColor3 = Color3.fromRGB(65, 165, 255)
+			btn.BorderSizePixel = 0
+			btn.Font = Enum.Font.GothamBold
+			btn.Text = "显示悬浮窗"
+			btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			btn.TextScaled = true
+			btn.Parent = row
+			makeCorner(btn, 6)
+			row.Parent = audio
+		end
+
+		if btn and btn:IsA("GuiButton") then
+			local lastTapAt = 0
+			local function onRestoreTap()
+				if not isRunning then
+					return
+				end
+				local now = os.clock()
+				if (now - lastTapAt) < 0.2 then
+					return
+				end
+				lastTapAt = now
+				mainFrame.Visible = true
+				syncStealthVisibility()
+			end
+			audioRestoreConns[#audioRestoreConns + 1] = btn.Activated:Connect(onRestoreTap)
+			audioRestoreConns[#audioRestoreConns + 1] = btn.MouseButton1Click:Connect(onRestoreTap)
+		end
+
+		audioRestoreRow = row
+		return row
+	end
+
+	syncStealthVisibility = function()
+		if not isRunning then
+			return
+		end
+		local stealth = (configMod ~= nil and configMod.Get("StealthMode") == true)
+		local minimized = (mainFrame.Visible == false)
+		if stealth then
+			if floatingCrescent then
+				floatingCrescent.Visible = false
+			end
+			if notifContainer then
+				notifContainer.Visible = false
+			end
+			if type(clearAllNotifications) == "function" then
+				clearAllNotifications()
+			end
+			if minimized then
+				local row = ensureAudioRestoreRow()
+				if row then
+					row.Visible = true
+				end
+			else
+				if audioRestoreRow and audioRestoreRow.Parent then
+					audioRestoreRow.Visible = false
+				end
+			end
+		else
+			if notifContainer then
+				notifContainer.Visible = true
+			end
+			if floatingCrescent then
+				floatingCrescent.Visible = minimized
+			end
+			if audioRestoreRow and audioRestoreRow.Parent then
+				audioRestoreRow.Visible = false
+			end
+		end
+	end
+
+	local function toggleVisibility()
+		mainFrame.Visible = not mainFrame.Visible
+		syncStealthVisibility()
+	end
+
+	if janitor then
+		janitor:AddCleanup(destroyAudioRestoreRow)
+		if configMod and type(configMod.RegisterSync) == "function" then
+			janitor:AddCleanup(configMod.RegisterSync("StealthMode", function()
+				pcall(syncStealthVisibility)
+			end))
+		end
+	end
+
+	-- 启动时先清掉可能残留的历史注入按钮，并按初始配置同步隐藏状态
+	pcall(destroyAudioRestoreRow)
+
 	floatingCrescent = buildFloatingCrescent(screenGui, janitor, tweenSvc, toggleVisibility)
+	pcall(syncStealthVisibility)
 
 	trackConn(
 		janitor,
@@ -3141,6 +3362,10 @@ function Framework.Init(deps)
 
 	function ui.ToggleVisibility()
 		toggleVisibility()
+	end
+
+	function ui.SyncStealthVisibility()
+		syncStealthVisibility()
 	end
 
 	function ui.ShowNotification(title, text, notifType, duration)
@@ -6794,10 +7019,18 @@ function BossAndMinigames.Init(ctx)
 
 	UI.CreateToggle(allBossCard, "全自动白虎金刚循环", "白虎跑酷→自动装备白虎鱼饵钓白虎蛟→钓到金刚门票自动高阶优先打金刚→空闲切回原鱼饵自动钓鱼", Config.Get("AutoWhiteTigerVajraLoop"), function(v)
 		Config.Set("AutoWhiteTigerVajraLoop", v, true)
-		if v and Config.Get("AutoWhiteTigerTicket") == true then
-			Config.Set("AutoWhiteTigerTicket", false, true)
-			if type(genv.HW_WhiteTigerTicketSync) == "function" then
-				pcall(genv.HW_WhiteTigerTicketSync, false)
+		if v then
+			if Config.Get("AutoWhiteTigerTicket") == true then
+				Config.Set("AutoWhiteTigerTicket", false)
+				if type(genv.HW_WhiteTigerTicketSync) == "function" then
+					pcall(genv.HW_WhiteTigerTicketSync, false)
+				end
+			end
+			if Config.Get("AutoVajraTicket") == true then
+				Config.Set("AutoVajraTicket", false)
+				if type(genv.HW_VajraTicketSync) == "function" then
+					pcall(genv.HW_VajraTicketSync, false)
+				end
 			end
 		end
 		if type(genv.HW_WhiteTigerVajraLoopSync) == "function" then
@@ -6813,10 +7046,18 @@ function BossAndMinigames.Init(ctx)
 
 	UI.CreateToggle(allBossCard, "自动使用白虎门票", "可用时自动进白虎跑酷并通关；冷却或无法使用时就在当前岛自动钓鱼", Config.Get("AutoWhiteTigerTicket"), function(v)
 		Config.Set("AutoWhiteTigerTicket", v, true)
-		if v and Config.Get("AutoWhiteTigerVajraLoop") == true then
-			Config.Set("AutoWhiteTigerVajraLoop", false, true)
-			if type(genv.HW_WhiteTigerVajraLoopSync) == "function" then
-				pcall(genv.HW_WhiteTigerVajraLoopSync, false)
+		if v then
+			if Config.Get("AutoWhiteTigerVajraLoop") == true then
+				Config.Set("AutoWhiteTigerVajraLoop", false)
+				if type(genv.HW_WhiteTigerVajraLoopSync) == "function" then
+					pcall(genv.HW_WhiteTigerVajraLoopSync, false)
+				end
+			end
+			if Config.Get("AutoVajraTicket") == true then
+				Config.Set("AutoVajraTicket", false)
+				if type(genv.HW_VajraTicketSync) == "function" then
+					pcall(genv.HW_VajraTicketSync, false)
+				end
 			end
 		end
 		if type(genv.HW_WhiteTigerTicketSync) == "function" then
@@ -6826,6 +7067,27 @@ function BossAndMinigames.Init(ctx)
 			pcall(genv.HW_WhiteTigerParkourSync, v)
 		end
 	end, nil, "AutoWhiteTigerTicket")
+
+	UI.CreateToggle(allBossCard, "自动使用金刚门票", "高阶优先(T3→T2→T1)自动打怒目金刚并通关；冷却或无票时在当前岛自动钓鱼", Config.Get("AutoVajraTicket"), function(v)
+		Config.Set("AutoVajraTicket", v, true)
+		if v then
+			if Config.Get("AutoWhiteTigerVajraLoop") == true then
+				Config.Set("AutoWhiteTigerVajraLoop", false)
+				if type(genv.HW_WhiteTigerVajraLoopSync) == "function" then
+					pcall(genv.HW_WhiteTigerVajraLoopSync, false)
+				end
+			end
+			if Config.Get("AutoWhiteTigerTicket") == true then
+				Config.Set("AutoWhiteTigerTicket", false)
+				if type(genv.HW_WhiteTigerTicketSync) == "function" then
+					pcall(genv.HW_WhiteTigerTicketSync, false)
+				end
+			end
+		end
+		if type(genv.HW_VajraTicketSync) == "function" then
+			pcall(genv.HW_VajraTicketSync, v)
+		end
+	end, nil, "AutoVajraTicket")
 
 	local BOSS_TEST_OPTIONS = { "无名章鱼", "恩佐/龙钓海", "白虎跑酷", "怒目金刚" }
 	UI.CreateDropdown(allBossCard, "测试BOSS游戏", "选择要本地测试的BOSS游戏，不消耗任何东西", BOSS_TEST_OPTIONS, Config.Get("BossTestSelection") or "怒目金刚", function(v)
@@ -9501,7 +9763,11 @@ function Fishing.Init(ctx)
 	end
 
 	local function isManagedFishing(): boolean
-		return Shared ~= nil and (Shared.WhiteTigerFallbackFishing == true or Shared.WhiteTigerLoopFishing == true)
+		return Shared ~= nil and (
+			Shared.WhiteTigerFallbackFishing == true
+			or Shared.WhiteTigerLoopFishing == true
+			or Shared.VajraFallbackFishing == true
+		)
 	end
 
 	if RunService then
@@ -13195,6 +13461,32 @@ function ProfilesAndMisc.Init(ctx)
 	if not tabProfiles then
 		return
 	end
+
+	-- --------------------------------------------------------
+	-- 0. 隐藏模式（紧接管理员巡房提醒 4/5 下方）
+	-- --------------------------------------------------------
+	local privacyHdr = UI.CreateCategoryHeader(tabProfiles, "隐藏模式")
+	privacyHdr.LayoutOrder = 6
+	local privacyCard = UI.CreateCardGroup(tabProfiles)
+	privacyCard.LayoutOrder = 7
+
+	UI.CreateToggleRow(
+		privacyCard,
+		"隐藏模式",
+		"不显示透视与提示弹窗；缩小后藏入游戏设置-音频的「显示悬浮窗」",
+		Config.Get("StealthMode"),
+		function(v)
+			Config.Set("StealthMode", v, true)
+			if type(UI.SyncStealthVisibility) == "function" then
+				pcall(UI.SyncStealthVisibility)
+			end
+			if ctx.Shared and type(ctx.Shared.ApplyStealthVisuals) == "function" then
+				pcall(ctx.Shared.ApplyStealthVisuals)
+			end
+		end,
+		true,
+		"StealthMode"
+	)
 
 	-- --------------------------------------------------------
 	-- 1. Profile Management
@@ -21905,6 +22197,7 @@ function VisualsAndESP.Init(ctx)
 	-- ============================================================
 	-- 4. UI: Tabs["视觉"] & Tabs["移动"]
 	-- ============================================================
+	local applyStealthVisuals: (() -> ())? = nil
 	local espHdr = UI.CreateCategoryHeader(tabVisuals, "世界与实体ESP")
 	espHdr.LayoutOrder = 10
 	local espCard = UI.CreateCardGroup(tabVisuals)
@@ -21944,6 +22237,203 @@ function VisualsAndESP.Init(ctx)
 	Janitor:AddCleanup(Config.RegisterSync("HideOverheadNames", function()
 		applyOverheadNames()
 	end))
+
+	do
+		local StarterGuiSvc = game:GetService("StarterGui")
+		local hiddenPlayerListPrev: boolean? = nil
+		local hiddenNameLabels: { [Instance]: boolean } = {}
+		local hiddenHumTypes: { [Humanoid]: Enum.HumanoidDisplayDistanceType } = {}
+		local maskedTexts: { [Instance]: { orig: string, masked: string } } = {}
+
+		local function escapeLuaPattern(s: string): string
+			return (string.gsub(s, "([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1"))
+		end
+
+		local function maskNameInText(text: string, myName: string, myDisp: string): string
+			local out = text
+			if myName ~= "" then
+				out = string.gsub(out, escapeLuaPattern(myName), "***")
+			end
+			if myDisp ~= "" and myDisp ~= myName then
+				out = string.gsub(out, escapeLuaPattern(myDisp), "***")
+			end
+			return out
+		end
+
+		local function restoreAllHiddenNames()
+			if hiddenPlayerListPrev ~= nil then
+				local prev = hiddenPlayerListPrev
+				hiddenPlayerListPrev = nil
+				pcall(function()
+					StarterGuiSvc:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, prev)
+				end)
+			end
+			for inst, origVis in pairs(hiddenNameLabels) do
+				if inst and inst.Parent then
+					pcall(function()
+						(inst :: any).Visible = origVis
+					end)
+				end
+			end
+			table.clear(hiddenNameLabels)
+
+			local keepOtherHidden = (Config.Get("HideOverheadNames") == true)
+			local lp = Players and Players.LocalPlayer
+			local myChar = lp and lp.Character
+			for hum, origType in pairs(hiddenHumTypes) do
+				if hum and hum.Parent then
+					local isMine = (myChar ~= nil and hum:IsDescendantOf(myChar))
+					if isMine or not keepOtherHidden then
+						pcall(function()
+							hum.DisplayDistanceType = origType
+						end)
+					end
+				end
+			end
+			table.clear(hiddenHumTypes)
+
+			for lbl, rec in pairs(maskedTexts) do
+				if lbl and lbl.Parent then
+					pcall(function()
+						if (lbl :: any).Text == rec.masked then
+							(lbl :: any).Text = rec.orig
+						end
+					end)
+				end
+			end
+			table.clear(maskedTexts)
+		end
+
+		local function applyHideNamesToCharacter(char: Instance?)
+			if not char then
+				return
+			end
+			local hum = char:FindFirstChildOfClass("Humanoid")
+			if hum then
+				if hiddenHumTypes[hum] == nil then
+					hiddenHumTypes[hum] = hum.DisplayDistanceType
+				end
+				if hum.DisplayDistanceType ~= Enum.HumanoidDisplayDistanceType.None then
+					pcall(function()
+						hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+					end)
+				end
+			end
+			for _, d in ipairs(char:GetDescendants()) do
+				if d:IsA("TextLabel") and (d.Name == "PlayerName" or d.Name == "DisplayName" or d.Name == "Username") then
+					if hiddenNameLabels[d] == nil then
+						hiddenNameLabels[d] = d.Visible
+					end
+					if d.Visible then
+						d.Visible = false
+					end
+				end
+			end
+		end
+
+		local function applyHidePlayerNames()
+			if Config.Get("HidePlayerNames") ~= true then
+				restoreAllHiddenNames()
+				return
+			end
+
+			if hiddenPlayerListPrev == nil then
+				local okCur, curVal = pcall(function()
+					return StarterGuiSvc:GetCoreGuiEnabled(Enum.CoreGuiType.PlayerList)
+				end)
+				hiddenPlayerListPrev = (okCur and type(curVal) == "boolean") and curVal or true
+			end
+			pcall(function()
+				StarterGuiSvc:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, false)
+			end)
+
+			if Players then
+				for _, p in ipairs(Players:GetPlayers()) do
+					if p.Character then
+						applyHideNamesToCharacter(p.Character)
+					end
+				end
+			end
+
+			local lp = Players and Players.LocalPlayer
+			local pg = lp and lp:FindFirstChild("PlayerGui")
+			local mg = pg and pg:FindFirstChild("MainGui")
+			if lp and mg then
+				local myName = tostring(lp.Name or "")
+				local myDisp = tostring(lp.DisplayName or "")
+				if myName ~= "" or myDisp ~= "" then
+					for _, d in ipairs(mg:GetDescendants()) do
+						if d:IsA("TextLabel") or d:IsA("TextButton") then
+							local txt = d.Text or ""
+							if txt ~= "" and ((myName ~= "" and string.find(txt, myName, 1, true)) or (myDisp ~= "" and string.find(txt, myDisp, 1, true))) then
+								local masked = maskNameInText(txt, myName, myDisp)
+								if masked ~= txt then
+									if maskedTexts[d] == nil then
+										maskedTexts[d] = { orig = txt, masked = masked }
+									else
+										maskedTexts[d].masked = masked
+									end
+									d.Text = masked
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+
+		UI.CreateToggle(espCard, "隐藏名字", "隐藏头顶名字、右上角玩家列表及界面中的自己账号名", Config.Get("HidePlayerNames"), function(v)
+			Config.Set("HidePlayerNames", v, true)
+			pcall(applyHidePlayerNames)
+		end, nil, "HidePlayerNames")
+
+		Janitor:AddCleanup(Config.RegisterSync("HidePlayerNames", function()
+			pcall(applyHidePlayerNames)
+		end))
+		Janitor:AddCleanup(restoreAllHiddenNames)
+
+		if Players then
+			local lp = Players.LocalPlayer
+			if lp then
+				Janitor:AddConnection(lp.CharacterAdded:Connect(function(ch)
+					if Config.Get("HidePlayerNames") == true then
+						task.delay(0.6, function()
+							if UI.IsRunning() and Config.Get("HidePlayerNames") == true then
+								pcall(applyHideNamesToCharacter, ch)
+							end
+						end)
+					end
+				end))
+			end
+			Janitor:AddConnection(Players.PlayerAdded:Connect(function(p)
+				Janitor:AddConnection(p.CharacterAdded:Connect(function(ch)
+					if Config.Get("HidePlayerNames") == true then
+						task.delay(0.6, function()
+							if UI.IsRunning() and Config.Get("HidePlayerNames") == true then
+								pcall(applyHideNamesToCharacter, ch)
+							end
+						end)
+					end
+				end))
+			end))
+		end
+
+		Janitor:AddThread(task.spawn(function()
+			while UI.IsRunning() do
+				task.wait(1.5)
+				if not UI.IsRunning() then
+					break
+				end
+				if Config.Get("HidePlayerNames") == true then
+					pcall(applyHidePlayerNames)
+				end
+			end
+		end))
+
+		if Config.Get("HidePlayerNames") == true then
+			pcall(applyHidePlayerNames)
+		end
+	end
 
 	local perfHdr = UI.CreateCategoryHeader(tabVisuals, "光照与性能")
 	perfHdr.LayoutOrder = 20
@@ -22698,6 +23188,9 @@ function VisualsAndESP.Init(ctx)
 	Shared.GetNearestIslandName = getNearestIslandName
 
 	local function addESP(instance: any, name: string, espCategory: string, color: any, icon: string?, explicitPart: any, customData: any)
+		if Config.Get("StealthMode") == true then
+			return
+		end
 		if not instance or activeESP[instance] then
 			return
 		end
@@ -22942,6 +23435,28 @@ function VisualsAndESP.Init(ctx)
 		genv.IdenticalNPCScan = nil
 	end)
 
+	applyStealthVisuals = function()
+		if Config.Get("StealthMode") == true then
+			if next(activeESP) then
+				for inst in pairs(activeESP) do
+					removeESP(inst)
+				end
+			end
+			if fishRingAdornment.Visible then
+				fishRingAdornment.Visible = false
+			end
+			if fishRingText.Visible then
+				fishRingText.Visible = false
+			end
+		end
+	end
+	Shared.ApplyStealthVisuals = applyStealthVisuals
+	Janitor:AddCleanup(Config.RegisterSync("StealthMode", function()
+		if type(applyStealthVisuals) == "function" then
+			pcall(applyStealthVisuals)
+		end
+	end))
+
 	-- ESP Discovery Loop + HideOverheadNames sync
 	Janitor:AddThread(task.spawn(function()
 		while UI.IsRunning() do
@@ -22953,13 +23468,16 @@ function VisualsAndESP.Init(ctx)
 				pcall(applyOverheadNames)
 			end
 
-			local anyESP = Config.Get("ESP_Players") == true
+			local stealthOn = Config.Get("StealthMode") == true
+			local anyESP = (not stealthOn) and (
+				Config.Get("ESP_Players") == true
 				or Config.Get("ESP_SecretRod") == true
 				or Config.Get("ESP_GodSpirit") == true
 				or Config.Get("ESP_Boats") == true
 				or Config.Get("ESP_Boss") == true
 				or Config.Get("ESP_Taoist") == true
 				or Config.Get("ESP_Maoshan") == true
+			)
 
 			if anyESP and Workspace then
 				pcall(function()
@@ -23054,9 +23572,23 @@ function VisualsAndESP.Init(ctx)
 			pcall(function()
 				local lp = Services.GetLocalPlayer()
 				local char = Services.GetCharacter()
+				local stealthOn = Config.Get("StealthMode") == true
+				if stealthOn then
+					if next(activeESP) then
+						for inst in pairs(activeESP) do
+							removeESP(inst)
+						end
+					end
+					if fishRingAdornment.Visible then
+						fishRingAdornment.Visible = false
+					end
+					if fishRingText.Visible then
+						fishRingText.Visible = false
+					end
+				end
 				local fFishing = char and (char:GetAttribute("Fishing") == true or char:GetAttribute("Minigame") == true)
 				local fFishId = lp and lp:GetAttribute("FishID")
-				local fNeedRing = (Config.Get("FishRedRing") == true) and (fFishing or (fFishId ~= nil and fFishId ~= ""))
+				local fNeedRing = (not stealthOn) and (Config.Get("FishRedRing") == true) and (fFishing or (fFishId ~= nil and fFishId ~= ""))
 				local fullbrightOn = Config.Get("Fullbright") == true
 				local noFogOn = Config.Get("NoFog") == true
 
@@ -23225,7 +23757,7 @@ function VisualsAndESP.Init(ctx)
 				end
 
 				-- Fish Red Ring + Weight & Mutation Display (B01 / C6 fixed)
-				if Config.Get("FishRedRing") == true and lp then
+				if (not stealthOn) and Config.Get("FishRedRing") == true and lp then
 					local fishPos: any = nil
 					local hrp = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Torso"))
 					local hrpPos = hrp and hrp.Position or camPos
@@ -23708,7 +24240,7 @@ function AdminPatrol.Init(ctx)
 	end))
 
 	local function playAlertSound(mode)
-		if Config.Get("AdminPatrolAlert") ~= true then
+		if Config.Get("AdminPatrolAlert") ~= true or Config.Get("StealthMode") == true then
 			return
 		end
 		pcall(function()
@@ -23766,7 +24298,7 @@ function AdminPatrol.Init(ctx)
 	end
 
 	local function refreshStatusUI()
-		if Config.Get("AdminPatrolAlert") ~= true then
+		if Config.Get("AdminPatrolAlert") ~= true or Config.Get("StealthMode") == true then
 			bannerFrame.Visible = false
 			return
 		end
@@ -24208,10 +24740,14 @@ function AdminPatrol.Init(ctx)
 		end
 	end
 
+	Janitor:AddCleanup(Config.RegisterSync("StealthMode", function()
+		pcall(refreshStatusUI)
+	end))
+
 	Janitor:AddThread(task.spawn(function()
 		task.wait(0.6)
 		while UI.IsRunning() do
-			if Config.Get("AdminPatrolAlert") == true then
+			if Config.Get("AdminPatrolAlert") == true and Config.Get("StealthMode") ~= true then
 				pcall(scanRoomNow)
 			else
 				bannerFrame.Visible = false
@@ -25740,7 +26276,10 @@ function WhiteTigerParkour.Init(ctx: any)
 				break
 			end
 
-			if Config.Get("AutoWhiteTigerTicket") ~= true or Config.Get("AutoWhiteTigerVajraLoop") == true then
+			if Config.Get("AutoWhiteTigerTicket") ~= true
+				or Config.Get("AutoWhiteTigerVajraLoop") == true
+				or Config.Get("AutoVajraTicket") == true
+			then
 				if Shared and Shared.WhiteTigerFallbackFishing then
 					setFallbackFishing(false)
 				end
@@ -25896,6 +26435,7 @@ function WhiteTigerParkour.Init(ctx: any)
 
 		local loopState = {
 			wasInTrial = false,
+			joiningTrialUntil = 0,
 			savedNormalBait = nil :: string?,
 			savedIsland = nil :: string?,
 			savedSpotCF = nil :: CFrame?,
@@ -26092,6 +26632,7 @@ function WhiteTigerParkour.Init(ctx: any)
 		genv.HW_WhiteTigerVajraLoopSync = function(enabled: boolean)
 			loopState.lastStateKey = ""
 			loopState.vajraNextAttemptAt = 0
+			loopState.joiningTrialUntil = 0
 			ticketState.nextAttemptAt = 0
 			loopState.lastFishingActiveAt = 0
 			if not enabled then
@@ -26142,6 +26683,7 @@ function WhiteTigerParkour.Init(ctx: any)
 
 				if inTrial then
 					setLoopFishing(false)
+					loopState.joiningTrialUntil = 0
 					loopState.wasInTrial = true
 					if (inParkourPos or simActive) and not autoRunning and inParkourPos and not r.Anchored then
 						local tp = pg and pg:FindFirstChild("TrialParkour")
@@ -26153,10 +26695,17 @@ function WhiteTigerParkour.Init(ctx: any)
 					continue
 				end
 
+				-- 刚调用完 JoinTrial 成功，等待服务端把玩家拉入试炼期间绝不切饵或误抛竿
+				if os.clock() < loopState.joiningTrialUntil then
+					setLoopFishing(false)
+					continue
+				end
+
 				-- 2) 刚从试炼结算返回：等待服务端发放奖励并传送归位
 				if loopState.wasInTrial then
 					loopState.wasInTrial = false
 					loopState.lastStateKey = ""
+					loopState.vajraNextAttemptAt = 0
 					schedulePostTrialFadeCleanup()
 					task.wait(1.6)
 					if not UI.IsRunning() or Config.Get("AutoWhiteTigerVajraLoop") ~= true then
@@ -26202,6 +26751,7 @@ function WhiteTigerParkour.Init(ctx: any)
 
 					if callOk and resOk == true then
 						loopState.vajraNextAttemptAt = os.clock() + 10
+						loopState.joiningTrialUntil = os.clock() + 6
 						notifyLoopOnce("vajra_join:" .. vajraTicket, "全自动循环", "已使用金刚门票 (" .. tierTag .. ")，自动挑战怒目金刚！", "SUCCESS")
 						task.wait(1.6)
 						continue
@@ -26235,6 +26785,7 @@ function WhiteTigerParkour.Init(ctx: any)
 
 					if callOk and resOk == true then
 						ticketState.nextAttemptAt = os.clock() + 10
+						loopState.joiningTrialUntil = os.clock() + 6
 						notifyLoopOnce("wt_join", "全自动循环", "已使用白虎门票，开始自动白虎跑酷！", "SUCCESS")
 						task.wait(1.5)
 						continue
@@ -26279,6 +26830,177 @@ function WhiteTigerParkour.Init(ctx: any)
 
 				if wtReason == "no_ticket" then
 					notifyLoopOnce("idle_noticket", "全自动循环", "暂无白虎门票与白虎鱼饵，当前自动钓鱼中", "INFO")
+				end
+			end
+		end))
+
+		-- 独立模式：自动使用金刚门票（高阶优先 T3→T2→T1，无票或冷却时在当前岛自动钓鱼）
+		local vajraSoloState = {
+			wasInTrial = false,
+			joiningTrialUntil = 0,
+			savedSpotCF = nil :: CFrame?,
+			lastStateKey = "",
+			lastFishingActiveAt = 0,
+			lastSpotCheckAt = 0,
+		}
+
+		local function setVajraFallbackFishing(enabled: boolean)
+			if Shared then
+				Shared.VajraFallbackFishing = enabled
+			end
+		end
+
+		local function notifyVajraSoloOnce(stateKey: string, title: string, msg: string, kind: string)
+			if vajraSoloState.lastStateKey ~= stateKey then
+				vajraSoloState.lastStateKey = stateKey
+				UI.ShowNotification(title, msg, kind, 4)
+			end
+		end
+
+		genv.HW_VajraTicketSync = function(enabled: boolean)
+			vajraSoloState.lastStateKey = ""
+			vajraSoloState.lastFishingActiveAt = 0
+			vajraSoloState.joiningTrialUntil = 0
+			loopState.vajraNextAttemptAt = 0
+			if not enabled then
+				setVajraFallbackFishing(false)
+				vajraSoloState.wasInTrial = false
+			end
+		end
+
+		janitor:AddCleanup(function()
+			setVajraFallbackFishing(false)
+			genv.HW_VajraTicketSync = nil
+		end)
+
+		janitor:AddThread(task.spawn(function()
+			while UI.IsRunning() do
+				task.wait(0.75)
+				if not UI.IsRunning() then
+					break
+				end
+
+				if Config.Get("AutoVajraTicket") ~= true or Config.Get("AutoWhiteTigerVajraLoop") == true then
+					if Shared and Shared.VajraFallbackFishing then
+						setVajraFallbackFishing(false)
+					end
+					vajraSoloState.lastStateKey = ""
+					vajraSoloState.wasInTrial = false
+					continue
+				end
+
+				local c = lp and lp.Character
+				local r = c and c:FindFirstChild("HumanoidRootPart")
+				local pData = Services and Services.GetPlayerData and Services.GetPlayerData() or nil
+				if not (c and r and pData) then
+					continue
+				end
+
+				local pg = lp:FindFirstChild("PlayerGui")
+				local mainGui = pg and pg:FindFirstChild("MainGui")
+				local ultraGui = mainGui and mainGui:FindFirstChild("UltraMiniGame")
+				local inVajraUI = (ultraGui ~= nil and ultraGui:IsA("GuiObject") and ultraGui.Visible == true)
+				local inVajraSim = (type(genv.HW_VajraActive) == "function" and genv.HW_VajraActive() == true)
+				local inTrial = (lp:GetAttribute("InTrial") == true) or simActive or inVajraSim or isInParkourArea(r.Position) or inVajraUI
+
+				if inTrial then
+					setVajraFallbackFishing(false)
+					vajraSoloState.joiningTrialUntil = 0
+					vajraSoloState.wasInTrial = true
+					continue
+				end
+
+				-- 刚调用完 JoinTrial 成功，等待服务端拉入试炼期间不误判冷却也不抛竿
+				if os.clock() < vajraSoloState.joiningTrialUntil then
+					setVajraFallbackFishing(false)
+					continue
+				end
+
+				if vajraSoloState.wasInTrial then
+					vajraSoloState.wasInTrial = false
+					vajraSoloState.lastStateKey = ""
+					loopState.vajraNextAttemptAt = 0
+					task.wait(1.6)
+					if not UI.IsRunning() or Config.Get("AutoVajraTicket") ~= true then
+						continue
+					end
+					if vajraSoloState.savedSpotCF then
+						teleportToCFrameSafe(vajraSoloState.savedSpotCF)
+					else
+						ensureCurrentIslandFishingSpot(true)
+					end
+					continue
+				end
+
+				local fUI = mainGui and mainGui:FindFirstChild("Fishing")
+				local isMinigame = (c:GetAttribute("Minigame") == true) or (fUI ~= nil and fUI.Visible == true)
+				if isMinigame then
+					continue
+				end
+
+				local vajraReady, vajraReason, vajraRemain, vajraTicket = getVajraTicketStatus(pData)
+				if vajraReady and vajraTicket then
+					setVajraFallbackFishing(false)
+					local curIsl = detectCurrentIsland()
+					if isFacingWater(r) then
+						vajraSoloState.savedSpotCF = r.CFrame
+					elseif curIsl and FishCatalog then
+						vajraSoloState.savedSpotCF = FishCatalog.GetIslandCFrame(curIsl)
+					end
+					reelInIfFishing(c)
+
+					local joinEv = getJoinTrialRemote()
+					if not joinEv then
+						loopState.vajraNextAttemptAt = os.clock() + 15
+						local islName = ensureCurrentIslandFishingSpot(false) or "当前岛屿"
+						setVajraFallbackFishing(true)
+						notifyVajraSoloOnce("no_remote:" .. islName, "金刚门票", "暂未找到试炼入口，已在「" .. islName .. "」自动钓鱼", "WARN")
+						continue
+					end
+
+					local tierTag = VAJRA_LABELS[vajraTicket] or vajraTicket
+					local callOk, resOk, resMsg = pcall(function()
+						return joinEv:InvokeServer(vajraTicket)
+					end)
+
+					if callOk and resOk == true then
+						loopState.vajraNextAttemptAt = os.clock() + 10
+						vajraSoloState.joiningTrialUntil = os.clock() + 6
+						notifyVajraSoloOnce("joined:" .. vajraTicket, "金刚门票", "已高阶优先使用金刚门票 (" .. tierTag .. ")，自动挑战怒目金刚！", "SUCCESS")
+						task.wait(1.6)
+					else
+						local errText = type(resMsg) == "string" and resMsg or ""
+						local parsedCd = parseCooldownFromMessage(errText)
+						local backoff = parsedCd and math.max(5, parsedCd + 1) or 12
+						loopState.vajraNextAttemptAt = os.clock() + backoff
+						local islName = ensureCurrentIslandFishingSpot(false) or "当前岛屿"
+						setVajraFallbackFishing(true)
+						vajraSoloState.lastFishingActiveAt = os.clock()
+						local tip = parsedCd
+							and string.format("怒目金刚冷却中（约 %d 秒），已在「%s」自动钓鱼", parsedCd, islName)
+							or string.format("金刚门票暂不可用，已在「%s」自动钓鱼", islName)
+						notifyVajraSoloOnce("reject:" .. islName .. ":" .. (parsedCd and "cd" or "err"), "金刚门票", tip, "INFO")
+					end
+				else
+					local islName = ensureCurrentIslandFishingSpot(false) or "当前岛屿"
+					setVajraFallbackFishing(true)
+
+					local isActivelyFishing = (c:GetAttribute("Fishing") == true) or (c:GetAttribute("Minigame") == true)
+					if isActivelyFishing then
+						vajraSoloState.lastFishingActiveAt = os.clock()
+					elseif vajraSoloState.lastFishingActiveAt == 0 then
+						vajraSoloState.lastFishingActiveAt = os.clock()
+					elseif (os.clock() - vajraSoloState.lastFishingActiveAt) >= 4.5 and (os.clock() - vajraSoloState.lastSpotCheckAt) >= 5.0 then
+						vajraSoloState.lastSpotCheckAt = os.clock()
+						ensureCurrentIslandFishingSpot(true)
+						vajraSoloState.lastFishingActiveAt = os.clock()
+					end
+
+					if vajraReason == "no_ticket" then
+						notifyVajraSoloOnce("noticket:" .. islName, "金刚门票", "背包暂无金刚门票，已在「" .. islName .. "」自动钓鱼", "INFO")
+					elseif vajraReason == "cooldown" then
+						notifyVajraSoloOnce("cd:" .. islName, "金刚门票", string.format("怒目金刚冷却中（剩余约 %d 秒），已在「%s」自动钓鱼", math.max(1, vajraRemain), islName), "INFO")
+					end
 				end
 			end
 		end))
@@ -26880,6 +27602,7 @@ function WrathfulVajra.Init(ctx: any)
 		if Config.Get("AutoAllBossGames") ~= true
 			and Config.Get("AutoWrathfulVajra") ~= true
 			and Config.Get("AutoWhiteTigerVajraLoop") ~= true
+			and Config.Get("AutoVajraTicket") ~= true
 		then
 			if #barSamples > 0 then
 				table.clear(barSamples)
