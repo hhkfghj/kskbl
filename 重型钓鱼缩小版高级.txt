@@ -874,6 +874,9 @@ local DEFAULTS = {
 
 	AutoSell = false,
 	SellInterval = 30,
+	AutoSellX2WhenFull = false,
+	AutoJoinHook = false,
+	JoinHookPlayerTarget = "任意允许蹭钩玩家",
 	AutoFavouriteFish = false,
 	FavouriteFishNames = {
 		["Black Tortoise Bloodline"] = false,
@@ -883,11 +886,13 @@ local DEFAULTS = {
 	MaterialFarming = false,
 
 	AutoAllBossGames = false,
+	DisableBossClickVFX = false,
 	BossTestSelection = "怒目金刚",
 	TeleportPlayerTarget = "随机玩家",
 	OctoAutoMinigame = false,
 	RhythmHumanizer = false,
 	AutoFarmBoss = false,
+	AutoFarmLongDiaohai = false,
 	AutoFarmSecretBoss = false,
 	AutoEnzoMinigame = false,
 	AutoWhiteTigerParkour = false,
@@ -896,6 +901,7 @@ local DEFAULTS = {
 	AutoVajraTicket = false,
 	AutoWrathfulVajra = false,
 	BossDifficulty = "简单",
+	LongDiaohaiDifficulty = "简单",
 	SelectedBoss = "Enzo",
 	RodSkinBeauty = false,
 	ShopShowOwned = false,
@@ -1301,6 +1307,8 @@ local PRESERVED_GENV_KEYS = {
 	"HW_NativeColor",
 	"IdenticalScriptUrl",
 	"AutoFourBeastsOnJoin",
+	"HW_LocalItemsSnapshot",
+	"HW_LocalShopOrig",
 }
 
 local CLEANED_GENV_KEYS = {
@@ -2027,6 +2035,7 @@ FishCatalog.BUY_BAITS = {
 FishCatalog.BOSS_DIFFICULTY_MAP = {
 	["简单"] = "Normal",
 	["困难"] = "Hard",
+	["噩梦"] = "Nightmare",
 }
 
 FishCatalog.ISLANDS = {
@@ -2456,13 +2465,23 @@ end)
 
 __def("ui/Framework", function(__req)
 -- [module: src/ui/Framework.luau]
--- UI/Framework: Window, Tabs, Search, Notifications, Dragging & Control Factories
+-- UI/Framework: Christmas V1 Deluxe VFX & 60-120FPS Smooth Animation Edition
 
 local Compat = __req("core/Compat")
 local Services = __req("core/Services")
 local Theme = __req("ui/Theme")
 
 local Framework = {}
+
+local ICONS = {
+	snowflake = "rbxassetid://104478542820031",
+	starFill = "rbxassetid://78868362140764",
+	sparkles = "rbxassetid://100914317336916",
+	giftFill = "rbxassetid://110959271907741",
+	bellFill = "rbxassetid://99387689537980",
+	check = "rbxassetid://93898873302694",
+	chevronDown = "rbxassetid://134243273101015",
+}
 
 local function trackConn(janitor, conn)
 	if janitor and conn then
@@ -2486,7 +2505,62 @@ local function makeStroke(parent, color, thickness)
 	return s
 end
 
-local function createDraggable(target, dragArea, janitor)
+local function getGuiInset()
+	local gs = Services.Get("GuiService")
+	if gs and type(gs.GetGuiInset) == "function" then
+		local ok, v = pcall(function()
+			return gs:GetGuiInset()
+		end)
+		if ok and typeof(v) == "Vector2" then
+			return v
+		end
+	end
+	return Vector2.new(0, 0)
+end
+
+-- 通用斜角玻璃扫光特效（真斜角光带，柔和不生硬）
+local function playSheenSweep(target, tweenSvc, color, dur, peakAlpha)
+	if not target or not target.Parent or not tweenSvc then
+		return
+	end
+	local sheen = Instance.new("Frame")
+	sheen.Name = "XmasSheenSweep"
+	sheen.AnchorPoint = Vector2.new(0.5, 0.5)
+	sheen.Size = UDim2.new(0, 42, 2.4, 0)
+	sheen.Position = UDim2.new(-0.25, 0, 0.5, 0)
+	sheen.Rotation = 28
+	sheen.BackgroundColor3 = color or Color3.fromRGB(255, 244, 208)
+	sheen.BackgroundTransparency = 0
+	sheen.BorderSizePixel = 0
+	sheen.Active = false
+	sheen.ZIndex = target.ZIndex + 3
+	sheen.Parent = target
+
+	local g = Instance.new("UIGradient")
+	local midTrans = 1 - math.min(peakAlpha or 0.18, 0.24)
+	g.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(0.32, midTrans + 0.12),
+		NumberSequenceKeypoint.new(0.5, midTrans),
+		NumberSequenceKeypoint.new(0.68, midTrans + 0.12),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	g.Parent = sheen
+
+	local tw = tweenSvc:Create(
+		sheen,
+		TweenInfo.new(dur or 0.48, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+		{ Position = UDim2.new(1.25, 0, 0.5, 0) }
+	)
+	tw:Play()
+	tw.Completed:Once(function()
+		if sheen and sheen.Parent then
+			sheen:Destroy()
+		end
+	end)
+end
+
+local function createDraggable(target, dragArea, janitor, onMove)
 	local area = dragArea or target
 	local uis = Services.Get("UserInputService")
 	local state = {
@@ -2562,6 +2636,9 @@ local function createDraggable(target, dragArea, janitor)
 						state.startPos.Y.Scale,
 						state.startPos.Y.Offset + delta.Y
 					)
+					if type(onMove) == "function" then
+						pcall(onMove)
+					end
 				end
 			end)
 		)
@@ -2570,9 +2647,245 @@ local function createDraggable(target, dragArea, janitor)
 	return state
 end
 
-local function buildNotificationSystem(screenGui, tweenSvc, isRunningFn, isSuppressedFn)
+-- 60-120FPS 圣诞星雪粒子爆发 + 扩散光环涟漪引擎
+local function buildVfxEngine(screenGui, janitor, tweenSvc)
+	local runSvc = Services.Get("RunService")
+	local layer = Instance.new("Frame")
+	layer.Name = "ChristmasVfxLayer"
+	layer.Size = UDim2.new(1, 0, 1, 0)
+	layer.BackgroundTransparency = 1
+	layer.Active = false
+	layer.ZIndex = 920
+	layer.Parent = screenGui
+
+	local particles = {}
+	local MAX_PARTICLES = 44
+	local defaultPalette = {
+		Color3.fromRGB(255, 218, 114),
+		Color3.fromRGB(246, 72, 86),
+		Color3.fromRGB(245, 250, 255),
+		Color3.fromRGB(64, 214, 136),
+	}
+
+	local function getCenter(targetObj)
+		if not targetObj or not targetObj.Parent then
+			return nil, nil
+		end
+		local okP, ap = pcall(function()
+			return targetObj.AbsolutePosition
+		end)
+		local okS, as = pcall(function()
+			return targetObj.AbsoluteSize
+		end)
+		if not okP or not okS then
+			return nil, nil
+		end
+		local inset = getGuiInset()
+		return ap.X + as.X * 0.5 + inset.X, ap.Y + as.Y * 0.5 + inset.Y, as.X, as.Y
+	end
+
+	local function spawnRipple(targetObj, ringColor, maxRadius)
+		if not layer or not layer.Parent or not tweenSvc then
+			return
+		end
+		local cx, cy, aw, ah = getCenter(targetObj)
+		if not cx then
+			return
+		end
+		local startSz = math.max(10, math.min(aw or 20, ah or 20) * 0.55)
+		local endSz = maxRadius or math.max(36, math.min(72, math.max(aw or 28, ah or 28) * 1.45))
+
+		local ring = Instance.new("Frame")
+		ring.Name = "XmasRipple"
+		ring.AnchorPoint = Vector2.new(0.5, 0.5)
+		ring.Position = UDim2.new(0, cx, 0, cy)
+		ring.Size = UDim2.new(0, startSz, 0, startSz)
+		ring.BackgroundTransparency = 1
+		ring.Active = false
+		ring.ZIndex = 921
+		ring.Parent = layer
+		makeCorner(ring, 999)
+		local st = makeStroke(ring, ringColor or Color3.fromRGB(255, 222, 128), 1.6)
+		st.Transparency = 0.18
+
+		local tw1 = tweenSvc:Create(
+			ring,
+			TweenInfo.new(0.38, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+			{ Size = UDim2.new(0, endSz, 0, endSz) }
+		)
+		local tw2 = tweenSvc:Create(
+			st,
+			TweenInfo.new(0.38, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+			{ Transparency = 1 }
+		)
+		tw1:Play()
+		tw2:Play()
+		tw1.Completed:Once(function()
+			if ring and ring.Parent then
+				ring:Destroy()
+			end
+		end)
+	end
+
+	local function spawnSparkles(targetObj, count, palette, withRipple, rippleColor)
+		if not layer or not layer.Parent then
+			return
+		end
+		local cx, cy = getCenter(targetObj)
+		if not cx then
+			return
+		end
+		if withRipple then
+			spawnRipple(targetObj, rippleColor)
+		end
+
+		local pal = palette or defaultPalette
+		local n = math.min(count or 7, 10)
+		for i = 1, n do
+			while #particles >= MAX_PARTICLES do
+				local old = table.remove(particles, 1)
+				if old and old.inst and old.inst.Parent then
+					old.inst:Destroy()
+				end
+			end
+			local angle = ((i - 1) / n) * math.pi * 2 + (math.random() - 0.5) * 0.52
+			local speed = 42 + math.random() * 58
+			local sz = 7 + math.random(0, 5)
+			local img = Instance.new("ImageLabel")
+			img.Size = UDim2.new(0, sz, 0, sz)
+			img.AnchorPoint = Vector2.new(0.5, 0.5)
+			img.Position = UDim2.new(0, cx, 0, cy)
+			img.BackgroundTransparency = 1
+			img.Image = (i % 3 == 0) and ICONS.sparkles or ((i % 2 == 0) and ICONS.snowflake or ICONS.starFill)
+			img.ImageColor3 = pal[((i - 1) % #pal) + 1]
+			img.ImageTransparency = 0.04
+			img.Active = false
+			img.ZIndex = 922
+			img.Parent = layer
+
+			particles[#particles + 1] = {
+				inst = img,
+				x = cx,
+				y = cy,
+				vx = math.cos(angle) * speed,
+				vy = math.sin(angle) * speed - 20,
+				rot = math.random(0, 360),
+				vrot = (math.random() < 0.5 and -1 or 1) * (145 + math.random() * 140),
+				age = 0,
+				life = 0.46 + math.random() * 0.24,
+				baseSize = sz,
+			}
+		end
+	end
+
+	if runSvc then
+		trackConn(janitor, runSvc.RenderStepped:Connect(function(dt)
+			if #particles == 0 then
+				return
+			end
+			local step = math.min(dt, 0.05)
+			local i = 1
+			while i <= #particles do
+				local p = particles[i]
+				p.age = p.age + step
+				if p.age >= p.life or not p.inst or not p.inst.Parent then
+					if p.inst and p.inst.Parent then
+						p.inst:Destroy()
+					end
+					table.remove(particles, i)
+				else
+					local t = p.age / p.life
+					p.vx = p.vx * (1 - 2.8 * step)
+					p.vy = p.vy * (1 - 2.4 * step) + 56 * step
+					p.x = p.x + p.vx * step
+					p.y = p.y + p.vy * step
+					p.rot = (p.rot + p.vrot * step) % 360
+					local curSz = math.max(2, p.baseSize * (1 - t * 0.54))
+					p.inst.Position = UDim2.new(0, p.x, 0, p.y)
+					p.inst.Size = UDim2.new(0, curSz, 0, curSz)
+					p.inst.Rotation = p.rot
+					p.inst.ImageTransparency = t * t
+					i = i + 1
+				end
+			end
+		end))
+	end
+
+	return spawnSparkles, spawnRipple
+end
+
+-- 手机端防触控穿透护盾（与 ScreenGui 同为 IgnoreGuiInset=false，坐标 1:1 严格对齐）
+local function buildTouchShield(janitor, mainFrame, getFloatingFn)
+	local runSvc = Services.Get("RunService")
+	local pg = Services.GetPlayerGui()
+	if not pg then
+		return
+	end
+	local old = pg:FindFirstChild("HW_XmasTouchShield")
+	if old then
+		pcall(function()
+			old:Destroy()
+		end)
+	end
+
+	local shieldGui = Instance.new("ScreenGui")
+	shieldGui.Name = "HW_XmasTouchShield"
+	shieldGui.ResetOnSpawn = false
+	shieldGui.IgnoreGuiInset = true
+	shieldGui.DisplayOrder = 95
+	shieldGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	shieldGui.Parent = pg
+	if janitor then
+		janitor:AddInstance(shieldGui)
+	end
+
+	local function makeBlocker(name)
+		local b = Instance.new("TextButton")
+		b.Name = name
+		b.Text = ""
+		b.AutoButtonColor = false
+		b.BackgroundTransparency = 1
+		b.BorderSizePixel = 0
+		b.Active = true
+		b.Selectable = false
+		b.Visible = false
+		b.Parent = shieldGui
+		return b
+	end
+
+	local mainBlk = makeBlocker("MainBlocker")
+	local floatBlk = makeBlocker("FloatBlocker")
+
+	if runSvc then
+		trackConn(janitor, runSvc.RenderStepped:Connect(function()
+			local inset = getGuiInset()
+			if mainFrame and mainFrame.Parent and mainFrame.Visible then
+				local p = mainFrame.AbsolutePosition
+				local s = mainFrame.AbsoluteSize
+				mainBlk.Visible = true
+				mainBlk.Position = UDim2.new(0, p.X + inset.X, 0, p.Y + inset.Y)
+				mainBlk.Size = UDim2.new(0, s.X, 0, s.Y)
+			else
+				mainBlk.Visible = false
+			end
+			local fc = type(getFloatingFn) == "function" and getFloatingFn() or nil
+			if fc and fc.Parent and fc.Visible then
+				local p = fc.AbsolutePosition
+				local s = fc.AbsoluteSize
+				floatBlk.Visible = true
+				floatBlk.Position = UDim2.new(0, p.X + inset.X, 0, p.Y + inset.Y)
+				floatBlk.Size = UDim2.new(0, s.X, 0, s.Y)
+			else
+				floatBlk.Visible = false
+			end
+		end))
+	end
+end
+
+local function buildNotificationSystem(screenGui, janitor, tweenSvc, isRunningFn, isSuppressedFn)
 	local M = Theme.M
 	local Colors = Theme.Colors
+	local runSvc = Services.Get("RunService")
 
 	local notifContainer = Instance.new("Frame")
 	notifContainer.Name = "Notifications"
@@ -2585,11 +2898,31 @@ local function buildNotificationSystem(screenGui, tweenSvc, isRunningFn, isSuppr
 	local notifLayout = Instance.new("UIListLayout")
 	notifLayout.SortOrder = Enum.SortOrder.LayoutOrder
 	notifLayout.VerticalAlignment = Enum.VerticalAlignment.Bottom
-	notifLayout.Padding = UDim.new(0, 6)
+	notifLayout.Padding = UDim.new(0, 7)
 	notifLayout.Parent = notifContainer
 
-	local MAX_NOTIF_CARDS = 6
+	local MAX_NOTIF_CARDS = 4
 	local activeCards = {}
+	local spinningIcons = {}
+
+	if runSvc then
+		trackConn(janitor, runSvc.RenderStepped:Connect(function(dt)
+			if #spinningIcons == 0 then
+				return
+			end
+			local step = math.min(dt, 0.05)
+			local i = 1
+			while i <= #spinningIcons do
+				local ic = spinningIcons[i]
+				if not ic or not ic.Parent then
+					table.remove(spinningIcons, i)
+				else
+					ic.Rotation = (ic.Rotation + step * 48) % 360
+					i = i + 1
+				end
+			end
+		end))
+	end
 
 	local function clearAllNotifications()
 		for i = #activeCards, 1, -1 do
@@ -2624,73 +2957,199 @@ local function buildNotificationSystem(screenGui, tweenSvc, isRunningFn, isSuppr
 			end
 		end
 
+		local curM = Theme.M
 		local dur = duration or 3.5
-		local accentColor = Colors.PurpleAccent
+		local accentColor = Color3.fromRGB(238, 192, 92)
+		local borderTint = Color3.fromRGB(218, 178, 96)
+		local iconId = ICONS.snowflake
+		local spinIt = true
 		if notifType == "SUCCESS" then
-			accentColor = Colors.AccentGreen
+			accentColor = Color3.fromRGB(64, 212, 138)
+			borderTint = Color3.fromRGB(64, 186, 124)
+			iconId = ICONS.check
+			spinIt = false
 		elseif notifType == "WARN" then
-			accentColor = Colors.AccentYellow
+			accentColor = Color3.fromRGB(255, 206, 86)
+			borderTint = Color3.fromRGB(228, 182, 78)
+			iconId = ICONS.bellFill
+			spinIt = false
 		elseif notifType == "ERROR" then
-			accentColor = Colors.AccentRed
+			accentColor = Color3.fromRGB(246, 82, 96)
+			borderTint = Color3.fromRGB(224, 72, 86)
+			iconId = ICONS.sparkles
+			spinIt = false
 		end
 
-		local card = Instance.new("Frame")
-		card.Size = UDim2.new(1, 0, 0, M.notifCardH)
-		card.BackgroundColor3 = Colors.Background
-		card.BackgroundTransparency = 0.05
+		local holder = Instance.new("Frame")
+		holder.Size = UDim2.new(1, 0, 0, curM.notifCardH)
+		holder.BackgroundTransparency = 1
+		holder.ClipsDescendants = false
+		holder.Parent = notifContainer
+		activeCards[#activeCards + 1] = holder
+
+		local card = Instance.new("TextButton")
+		card.Size = UDim2.new(1, 0, 1, 0)
+		card.Position = UDim2.new(1, 20, 0, 0)
+		card.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		card.BackgroundTransparency = 0.06
+		card.AutoButtonColor = false
+		card.Text = ""
 		card.BorderSizePixel = 0
 		card.ClipsDescendants = true
-		card.Parent = notifContainer
-		activeCards[#activeCards + 1] = card
+		card.Parent = holder
 
-		makeStroke(card, accentColor, 1)
-		makeCorner(card, 5)
+		local cardGrad = Instance.new("UIGradient")
+		cardGrad.Rotation = 135
+		cardGrad.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(22, 36, 29)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(12, 21, 17)),
+		})
+		cardGrad.Parent = card
 
-		local topBar = Instance.new("Frame")
-		topBar.Size = UDim2.new(1, 0, 0, M.notifTitleH)
-		topBar.BackgroundTransparency = 1
-		topBar.Position = UDim2.new(0, M.notifTitleX, 0, M.notifTitleY)
-		topBar.Parent = card
+		local cardStroke = makeStroke(card, borderTint, 1)
+		cardStroke.Transparency = 0.52
+		makeCorner(card, 10)
 
+		-- 精致通透图标圆章（去掉左侧多余竖条，版面干净平衡）
+		local badge = Instance.new("Frame")
+		badge.AnchorPoint = Vector2.new(0, 0.5)
+		badge.Size = UDim2.new(0, 24, 0, 24)
+		badge.Position = UDim2.new(0, 11, 0.5, -1)
+		badge.BackgroundColor3 = accentColor
+		badge.BackgroundTransparency = 0.85
+		badge.BorderSizePixel = 0
+		badge.Parent = card
+		makeCorner(badge, 999)
+		local badgeStroke = makeStroke(badge, accentColor, 1)
+		badgeStroke.Transparency = 0.62
+
+		local iconImg = Instance.new("ImageLabel")
+		iconImg.Size = UDim2.new(0, 13, 0, 13)
+		iconImg.AnchorPoint = Vector2.new(0.5, 0.5)
+		iconImg.Position = UDim2.new(0.5, 0, 0.5, 0)
+		iconImg.BackgroundTransparency = 1
+		iconImg.Image = iconId
+		iconImg.ImageColor3 = accentColor
+		iconImg.Parent = badge
+		if spinIt then
+			spinningIcons[#spinningIcons + 1] = iconImg
+		end
+
+		local textLeft = 42
 		local tLabel = Instance.new("TextLabel")
-		tLabel.Size = UDim2.new(1, M.notifTitleP, 1, 0)
+		tLabel.Size = UDim2.new(1, -(textLeft + 10), 0, curM.notifTitleH)
+		tLabel.Position = UDim2.new(0, textLeft, 0, curM.notifTitleY)
 		tLabel.BackgroundTransparency = 1
 		tLabel.Font = Enum.Font.GothamBold
 		tLabel.Text = tostring(title or "")
-		tLabel.TextColor3 = Colors.PurplePrimary
-		tLabel.TextSize = M.notifTitleF
+		tLabel.TextColor3 = Colors.TextWhite
+		tLabel.TextSize = curM.notifTitleF
 		tLabel.TextXAlignment = Enum.TextXAlignment.Left
-		tLabel.Parent = topBar
+		tLabel.TextTruncate = Enum.TextTruncate.AtEnd
+		tLabel.Parent = card
 
 		local mLabel = Instance.new("TextLabel")
-		mLabel.Size = UDim2.new(1, M.notifMsgP, 0, M.notifMsgH)
-		mLabel.Position = UDim2.new(0, M.notifMsgX, 0, M.notifMsgY)
+		mLabel.Size = UDim2.new(1, -(textLeft + 10), 0, curM.notifMsgH)
+		mLabel.Position = UDim2.new(0, textLeft, 0, curM.notifMsgY)
 		mLabel.BackgroundTransparency = 1
 		mLabel.Font = Enum.Font.Gotham
 		mLabel.Text = tostring(text or "")
 		mLabel.TextColor3 = Colors.TextSubtle
-		mLabel.TextSize = M.notifMsgF
+		mLabel.TextSize = curM.notifMsgF
 		mLabel.TextXAlignment = Enum.TextXAlignment.Left
+		mLabel.TextYAlignment = Enum.TextYAlignment.Top
 		mLabel.TextWrapped = true
+		mLabel.TextTruncate = Enum.TextTruncate.AtEnd
 		mLabel.Parent = card
 
-		task.delay(dur, function()
-			if card and card.Parent then
-				if tweenSvc then
+		-- 内缩圆角细倒计时进度线（两侧留白，不贴边角）
+		local progTrack = Instance.new("Frame")
+		progTrack.Name = "ProgressTrack"
+		progTrack.Size = UDim2.new(1, -24, 0, 1.5)
+		progTrack.Position = UDim2.new(0, 12, 1, -5)
+		progTrack.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		progTrack.BackgroundTransparency = 0.90
+		progTrack.BorderSizePixel = 0
+		progTrack.ClipsDescendants = true
+		progTrack.Parent = card
+		makeCorner(progTrack, 999)
+
+		local progBar = Instance.new("Frame")
+		progBar.Name = "ProgressBar"
+		progBar.Size = UDim2.new(1, 0, 1, 0)
+		progBar.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		progBar.BackgroundTransparency = 0.20
+		progBar.BorderSizePixel = 0
+		progBar.Parent = progTrack
+		makeCorner(progBar, 999)
+		local pGrad = Instance.new("UIGradient")
+		pGrad.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, accentColor),
+			ColorSequenceKeypoint.new(1, Colors.ChristmasGold),
+		})
+		pGrad.Parent = progBar
+
+		local dismissed = false
+		local function dismissCard()
+			if dismissed then
+				return
+			end
+			dismissed = true
+			if not holder or not holder.Parent then
+				return
+			end
+			if tweenSvc then
+				local outInfo = TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+				pcall(function()
+					tweenSvc:Create(card, outInfo, { Position = UDim2.new(1, 24, 0, 0), BackgroundTransparency = 1 }):Play()
+					tweenSvc:Create(cardStroke, outInfo, { Transparency = 1 }):Play()
+					tweenSvc:Create(badge, outInfo, { BackgroundTransparency = 1 }):Play()
+					tweenSvc:Create(badgeStroke, outInfo, { Transparency = 1 }):Play()
+					tweenSvc:Create(iconImg, outInfo, { ImageTransparency = 1 }):Play()
+					tweenSvc:Create(tLabel, outInfo, { TextTransparency = 1 }):Play()
+					tweenSvc:Create(mLabel, outInfo, { TextTransparency = 1 }):Play()
+					tweenSvc:Create(progTrack, outInfo, { BackgroundTransparency = 1 }):Play()
+					tweenSvc:Create(progBar, outInfo, { BackgroundTransparency = 1 }):Play()
+				end)
+				task.wait(0.22)
+				if holder and holder.Parent then
 					pcall(function()
 						tweenSvc:Create(
-							card,
-							TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-							{ BackgroundTransparency = 1, Position = card.Position + UDim2.new(1, 20, 0, 0) }
+							holder,
+							TweenInfo.new(0.16, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+							{ Size = UDim2.new(1, 0, 0, 0) }
 						):Play()
 					end)
-				end
-				task.wait(0.35)
-				if card and card.Parent then
-					card:Destroy()
+					task.wait(0.17)
 				end
 			end
+			if holder and holder.Parent then
+				holder:Destroy()
+			end
+		end
+
+		card.MouseButton1Click:Connect(function()
+			task.spawn(dismissCard)
 		end)
+
+		if tweenSvc then
+			pcall(function()
+				tweenSvc:Create(
+					card,
+					TweenInfo.new(0.26, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+					{ Position = UDim2.new(0, 0, 0, 0) }
+				):Play()
+				tweenSvc:Create(
+					progBar,
+					TweenInfo.new(dur, Enum.EasingStyle.Linear),
+					{ Size = UDim2.new(0, 0, 1, 0) }
+				):Play()
+			end)
+		else
+			card.Position = UDim2.new(0, 0, 0, 0)
+		end
+
+		task.delay(dur, dismissCard)
 	end
 
 	return notifContainer, showNotification, clearAllNotifications
@@ -2699,63 +3158,214 @@ end
 local function buildFloatingCrescent(screenGui, janitor, tweenSvc, onClick)
 	local M = Theme.M
 	local Colors = Theme.Colors
+	local runSvc = Services.Get("RunService")
+	local uis = Services.Get("UserInputService")
+	local allowHover = (uis == nil) or (not uis.TouchEnabled)
+	local glowAsset = Theme.GetArt("glow")
+
+	local baubleBase = Colors.ChristmasRedDeep or Color3.fromRGB(142, 22, 34)
+	local baubleHover = Colors.ChristmasRed or Color3.fromRGB(196, 36, 48)
+	local goldCol = Colors.ChristmasGold or Colors.PurplePrimary
+	local snowCol = Colors.SnowWhite or Colors.TextWhite
+
+	local function resolveQuestAnchorPos()
+		local inset = getGuiInset()
+		local useInset = (screenGui and screenGui.IgnoreGuiInset == true) and inset or Vector2.new(0, 0)
+		local minY = (screenGui and screenGui.IgnoreGuiInset == true) and (math.floor(inset.Y) + 4) or 4
+		local pg = Services.GetPlayerGui()
+		local mg = pg and pg:FindFirstChild("MainGui")
+		local btnGrp = mg and mg:FindFirstChild("Button")
+		local questBtn = btnGrp and btnGrp:FindFirstChild("Quest")
+		if questBtn and questBtn:IsA("GuiObject") and questBtn.AbsoluteSize.X > 4 and questBtn.AbsoluteSize.Y > 4 then
+			local qCenterX = questBtn.AbsolutePosition.X + useInset.X + questBtn.AbsoluteSize.X * 0.5
+			local qCenterY = questBtn.AbsolutePosition.Y + useInset.Y + questBtn.AbsoluteSize.Y * 0.5
+			local x = math.max(4, math.floor(qCenterX - M.fcSize * 0.5 + 0.5))
+			local y = math.max(minY, math.floor(qCenterY - M.fcSize * 0.5 + 0.5))
+			return x, y, true
+		end
+		local fallbackY = (screenGui and screenGui.IgnoreGuiInset == true) and (math.max(58, math.floor(inset.Y)) + 20) or 20
+		return 11, fallbackY, false
+	end
+
+	local fcInitX, fcInitY, questFoundInit = resolveQuestAnchorPos()
 
 	local fc = Instance.new("ImageButton")
 	fc.Name = "FloatingCrescent"
 	fc.Size = UDim2.new(0, M.fcSize, 0, M.fcSize)
-	fc.Position = UDim2.new(0, M.fcPos, 0, M.fcPos)
-	fc.BackgroundColor3 = Colors.Background
+	fc.Position = UDim2.new(0, fcInitX, 0, fcInitY)
+	fc.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 	fc.BorderSizePixel = 0
 	fc.Visible = false
 	fc.ZIndex = 1000
 	fc.Parent = screenGui
 
+	local fcScale = Instance.new("UIScale")
+	fcScale.Name = "AnimScale"
+	fcScale.Scale = 1
+	fcScale.Parent = fc
+
 	makeCorner(fc, 999)
-	local fcStroke = makeStroke(fc, Colors.PurpleAccent, 1.2)
+	local fcStroke = makeStroke(fc, Color3.fromRGB(255, 255, 255), 1.8)
+	local fcStrokeGrad = Instance.new("UIGradient")
+	fcStrokeGrad.Rotation = 45
+	fcStrokeGrad.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, goldCol),
+		ColorSequenceKeypoint.new(0.45, Color3.fromRGB(255, 250, 224)),
+		ColorSequenceKeypoint.new(0.75, Color3.fromRGB(246, 86, 98)),
+		ColorSequenceKeypoint.new(1, goldCol),
+	})
+	fcStrokeGrad.Parent = fcStroke
 
-	local fcIconContainer = Instance.new("Frame")
-	fcIconContainer.Size = UDim2.new(0, M.fcIconS, 0, M.fcIconS)
-	fcIconContainer.Position = UDim2.new(0.5, -M.fcIconS / 2, 0.5, -M.fcIconS / 2)
-	fcIconContainer.BackgroundTransparency = 1
-	fcIconContainer.ClipsDescendants = true
-	fcIconContainer.Parent = fc
+	local fcGrad = Instance.new("UIGradient")
+	fcGrad.Rotation = 120
+	fcGrad.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(238, 72, 84)),
+		ColorSequenceKeypoint.new(0.55, Color3.fromRGB(178, 28, 42)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(102, 16, 26)),
+	})
+	fcGrad.Parent = fc
 
-	local fcOuter = Instance.new("Frame")
-	fcOuter.Size = UDim2.new(0, M.fcIconS, 0, M.fcIconS)
-	fcOuter.BackgroundColor3 = Colors.PurplePrimary
-	fcOuter.BorderSizePixel = 0
-	fcOuter.Parent = fcIconContainer
-	makeCorner(fcOuter, 999)
+	-- 悬浮球暖金呼吸光晕
+	local halo = nil
+	if glowAsset ~= "" then
+		halo = Instance.new("ImageLabel")
+		halo.Name = "BaubleHalo"
+		halo.Size = UDim2.new(2.0, 0, 2.0, 0)
+		halo.AnchorPoint = Vector2.new(0.5, 0.5)
+		halo.Position = UDim2.new(0.5, 0, 0.5, 0)
+		halo.BackgroundTransparency = 1
+		halo.Image = glowAsset
+		halo.ImageColor3 = goldCol
+		halo.ImageTransparency = 0.52
+		halo.Active = false
+		halo.ZIndex = 998
+		halo.Parent = fc
+	end
 
-	local fcCutout = Instance.new("Frame")
-	fcCutout.Size = UDim2.new(0, M.fcCutS, 0, M.fcCutS)
-	fcCutout.Position = UDim2.new(0, M.fcCutX, 0, M.fcCutY)
-	fcCutout.BackgroundColor3 = Colors.Background
-	fcCutout.BorderSizePixel = 0
-	fcCutout.Parent = fcOuter
-	makeCorner(fcCutout, 999)
+	-- 扩散脉冲光环
+	local pulseRing = Instance.new("Frame")
+	pulseRing.Name = "PulseRing"
+	pulseRing.Size = UDim2.new(1, 0, 1, 0)
+	pulseRing.AnchorPoint = Vector2.new(0.5, 0.5)
+	pulseRing.Position = UDim2.new(0.5, 0, 0.5, 0)
+	pulseRing.BackgroundTransparency = 1
+	pulseRing.Active = false
+	pulseRing.ZIndex = 999
+	pulseRing.Parent = fc
+	makeCorner(pulseRing, 999)
+	local pulseStroke = makeStroke(pulseRing, goldCol, 1.5)
+	pulseStroke.Transparency = 0.45
 
-	local dragState = createDraggable(fc, fc, janitor)
-	trackConn(
-		janitor,
-		fc.MouseEnter:Connect(function()
-			if tweenSvc then
-				tweenSvc:Create(fc, TweenInfo.new(0.15), { BackgroundColor3 = Colors.PurpleDark }):Play()
-				tweenSvc:Create(fcStroke, TweenInfo.new(0.15), { Color = Colors.PurpleGlow }):Play()
+	-- 保留 V1 圣诞球顶部金色挂扣 + 内金环
+	local cap = Instance.new("Frame")
+	cap.Name = "OrnamentCap"
+	cap.Size = UDim2.new(0, 10, 0, 3)
+	cap.Position = UDim2.new(0.5, -5, 0, 2)
+	cap.BackgroundColor3 = goldCol
+	cap.BorderSizePixel = 0
+	cap.ZIndex = 1003
+	cap.Parent = fc
+	makeCorner(cap, 2)
+
+	local innerRing = Instance.new("Frame")
+	innerRing.Name = "InnerRing"
+	innerRing.Size = UDim2.new(1, -8, 1, -8)
+	innerRing.Position = UDim2.new(0, 4, 0, 4)
+	innerRing.BackgroundTransparency = 1
+	innerRing.Active = false
+	innerRing.ZIndex = 1001
+	innerRing.Parent = fc
+	makeCorner(innerRing, 999)
+	local innerStroke = makeStroke(innerRing, goldCol, 0.9)
+	innerStroke.Transparency = 0.42
+
+	-- 旋转高清雪花徽章 + 右上闪烁星芒
+	local flakeImg = Instance.new("ImageLabel")
+	flakeImg.Name = "SnowflakeIcon"
+	flakeImg.Size = UDim2.new(0, math.max(18, M.fcIconS), 0, math.max(18, M.fcIconS))
+	flakeImg.AnchorPoint = Vector2.new(0.5, 0.5)
+	flakeImg.Position = UDim2.new(0.5, 0, 0.5, 1)
+	flakeImg.BackgroundTransparency = 1
+	flakeImg.Image = ICONS.snowflake
+	flakeImg.ImageColor3 = snowCol
+	flakeImg.Active = false
+	flakeImg.ZIndex = 1002
+	flakeImg.Parent = fc
+
+	local glintImg = Instance.new("ImageLabel")
+	glintImg.Name = "SparkleGlint"
+	glintImg.Size = UDim2.new(0, 11, 0, 11)
+	glintImg.Position = UDim2.new(1, -12, 0, 2)
+	glintImg.BackgroundTransparency = 1
+	glintImg.Image = ICONS.sparkles
+	glintImg.ImageColor3 = goldCol
+	glintImg.Active = false
+	glintImg.ZIndex = 1003
+	glintImg.Parent = fc
+
+	if runSvc then
+		local t = 0
+		trackConn(janitor, runSvc.RenderStepped:Connect(function(dt)
+			if not fc or not fc.Parent or not fc.Visible then
+				return
 			end
-			fcCutout.BackgroundColor3 = Colors.PurpleDark
-		end)
-	)
-	trackConn(
-		janitor,
-		fc.MouseLeave:Connect(function()
-			if tweenSvc then
-				tweenSvc:Create(fc, TweenInfo.new(0.15), { BackgroundColor3 = Colors.Background }):Play()
-				tweenSvc:Create(fcStroke, TweenInfo.new(0.15), { Color = Colors.PurpleAccent }):Play()
+			local step = math.min(dt, 0.05)
+			t = t + step
+			flakeImg.Rotation = (t * 32) % 360
+			fcStrokeGrad.Rotation = (t * 50) % 360
+			local p = (t * 0.55) % 1
+			local s = 1 + p * 0.52
+			pulseRing.Size = UDim2.new(s, 0, s, 0)
+			pulseStroke.Transparency = 0.22 + p * 0.78
+			glintImg.ImageTransparency = 0.06 + 0.55 * (0.5 + 0.5 * math.sin(t * 3.8))
+			if halo then
+				halo.ImageTransparency = 0.45 + 0.20 * (0.5 + 0.5 * math.sin(t * 2.4))
 			end
-			fcCutout.BackgroundColor3 = Colors.Background
-		end)
-	)
+		end))
+	end
+
+	local userDragged = false
+	local dragState = createDraggable(fc, fc, janitor, function()
+		userDragged = true
+	end)
+
+	-- 若脚本启动时游戏 Quest 按钮尚未排版完成，短时间内自动对齐一次（用户拖动后不再干扰）
+	if janitor then
+		janitor:AddThread(task.spawn(function()
+			local attempts = questFoundInit and 2 or 12
+			for _ = 1, attempts do
+				task.wait(0.5)
+				if userDragged or not fc or not fc.Parent then
+					return
+				end
+				local qx, qy, okFound = resolveQuestAnchorPos()
+				if okFound then
+					fc.Position = UDim2.new(0, qx, 0, qy)
+					return
+				end
+			end
+		end))
+	end
+	if allowHover then
+		trackConn(
+			janitor,
+			fc.MouseEnter:Connect(function()
+				if tweenSvc then
+					tweenSvc:Create(fcScale, TweenInfo.new(0.18, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1.09 }):Play()
+					tweenSvc:Create(flakeImg, TweenInfo.new(0.15), { ImageColor3 = goldCol }):Play()
+				end
+			end)
+		)
+		trackConn(
+			janitor,
+			fc.MouseLeave:Connect(function()
+				if tweenSvc then
+					tweenSvc:Create(fcScale, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+					tweenSvc:Create(flakeImg, TweenInfo.new(0.15), { ImageColor3 = snowCol }):Play()
+				end
+			end)
+		)
+	end
 	trackConn(
 		janitor,
 		fc.MouseButton1Click:Connect(function()
@@ -2776,6 +3386,25 @@ local function buildWindowChrome(screenGui, janitor)
 	local M = Theme.M
 	local Colors = Theme.Colors
 	local T = Theme.Track
+	local tweenSvc = Services.Get("TweenService")
+	local runSvc = Services.Get("RunService")
+	local uis = Services.Get("UserInputService")
+	local allowHover = (uis == nil) or (not uis.TouchEnabled)
+	local glowAsset = Theme.GetArt("glow")
+
+	-- 窗口外部柔和暖金光晕投影（让深冬冷杉窗立体发光）
+	local outerAura = nil
+	if glowAsset ~= "" then
+		outerAura = Instance.new("ImageLabel")
+		outerAura.Name = "MainOuterAura"
+		outerAura.BackgroundTransparency = 1
+		outerAura.Image = glowAsset
+		outerAura.ImageColor3 = Color3.fromRGB(242, 186, 86)
+		outerAura.ImageTransparency = 0.72
+		outerAura.Active = false
+		outerAura.ZIndex = 0
+		outerAura.Parent = screenGui
+	end
 
 	local mainFrame = Instance.new("Frame")
 	mainFrame.Name = "MainFrame"
@@ -2784,65 +3413,330 @@ local function buildWindowChrome(screenGui, janitor)
 	mainFrame.BackgroundColor3 = Colors.Background
 	mainFrame.BorderSizePixel = 0
 	mainFrame.ClipsDescendants = true
+	mainFrame.ZIndex = 1
 	mainFrame.Parent = screenGui
 	T(mainFrame, "Size", "winSize")
 	T(mainFrame, "Position", "winPos")
-	makeCorner(mainFrame, 6)
-	makeStroke(mainFrame, Colors.BorderPurple, 1.2)
+	makeCorner(mainFrame, 8)
 
+	local function syncAura()
+		if not outerAura or not outerAura.Parent then
+			return
+		end
+		outerAura.Visible = mainFrame.Visible
+		outerAura.Size = UDim2.new(
+			mainFrame.Size.X.Scale,
+			mainFrame.Size.X.Offset + 58,
+			mainFrame.Size.Y.Scale,
+			mainFrame.Size.Y.Offset + 58
+		)
+		outerAura.Position = UDim2.new(
+			mainFrame.Position.X.Scale,
+			mainFrame.Position.X.Offset - 29,
+			mainFrame.Position.Y.Scale,
+			mainFrame.Position.Y.Offset - 29
+		)
+	end
+	syncAura()
+
+	local mainScale = Instance.new("UIScale")
+	mainScale.Name = "AnimScale"
+	mainScale.Scale = 0.88
+	mainScale.Parent = mainFrame
+	if tweenSvc then
+		tweenSvc:Create(
+			mainScale,
+			TweenInfo.new(0.36, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+			{ Scale = 1 }
+		):Play()
+	else
+		mainScale.Scale = 1
+	end
+
+	-- 60FPS 流光暖金 × 圣诞红 × 松绿外描边
+	local mainStroke = makeStroke(mainFrame, Color3.fromRGB(255, 255, 255), 1.8)
+	local mainStrokeGrad = Instance.new("UIGradient")
+	mainStrokeGrad.Rotation = 35
+	mainStrokeGrad.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(238, 192, 86)),
+		ColorSequenceKeypoint.new(0.28, Color3.fromRGB(255, 246, 206)),
+		ColorSequenceKeypoint.new(0.52, Color3.fromRGB(218, 52, 66)),
+		ColorSequenceKeypoint.new(0.76, Color3.fromRGB(54, 196, 122)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(238, 192, 86)),
+	})
+	mainStrokeGrad.Parent = mainStroke
+
+	-- 底层柔和圣诞极光氛围呼吸光团（低不透明度不抢文字，赋予冷杉暗绿高级层次感）
+	local auroraOrbs = {}
+	if glowAsset ~= "" then
+		local orbLayer = Instance.new("Frame")
+		orbLayer.Name = "AmbientAuroraLayer"
+		orbLayer.Size = UDim2.new(1, 0, 1, 0)
+		orbLayer.BackgroundTransparency = 1
+		orbLayer.ClipsDescendants = true
+		orbLayer.Active = false
+		orbLayer.ZIndex = 1
+		orbLayer.Parent = mainFrame
+
+		local orbSpecs = {
+			{ x = 0.18, y = 0.22, sz = 230, col = Color3.fromRGB(224, 54, 68), baseT = 0.87, spd = 0.65, ph = 0.0 },
+			{ x = 0.84, y = 0.28, sz = 250, col = Color3.fromRGB(246, 196, 86), baseT = 0.88, spd = 0.52, ph = 2.1 },
+			{ x = 0.52, y = 0.86, sz = 260, col = Color3.fromRGB(48, 206, 128), baseT = 0.86, spd = 0.48, ph = 4.2 },
+		}
+		for idx, sp in ipairs(orbSpecs) do
+			local o = Instance.new("ImageLabel")
+			o.Name = "AuroraOrb_" .. tostring(idx)
+			o.Size = UDim2.new(0, sp.sz, 0, sp.sz)
+			o.AnchorPoint = Vector2.new(0.5, 0.5)
+			o.Position = UDim2.new(sp.x, 0, sp.y, 0)
+			o.BackgroundTransparency = 1
+			o.Image = glowAsset
+			o.ImageColor3 = sp.col
+			o.ImageTransparency = sp.baseT
+			o.Active = false
+			o.ZIndex = 1
+			o.Parent = orbLayer
+			auroraOrbs[idx] = { inst = o, spec = sp }
+		end
+	end
+
+	-- 周期划过的圣诞金色流星（ZIndex=2 位于卡片背后，雅致灵动）
+	local meteorWrap = Instance.new("Frame")
+	meteorWrap.Name = "ChristmasMeteor"
+	meteorWrap.Size = UDim2.new(0, 74, 0, 2)
+	meteorWrap.Position = UDim2.new(-0.3, 0, 0.18, 0)
+	meteorWrap.Rotation = 18
+	meteorWrap.BackgroundColor3 = Color3.fromRGB(255, 240, 186)
+	meteorWrap.BorderSizePixel = 0
+	meteorWrap.Visible = false
+	meteorWrap.Active = false
+	meteorWrap.ZIndex = 2
+	meteorWrap.Parent = mainFrame
+	makeCorner(meteorWrap, 999)
+	local meteorGrad = Instance.new("UIGradient")
+	meteorGrad.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(0.65, 0.45),
+		NumberSequenceKeypoint.new(1, 0.05),
+	})
+	meteorGrad.Parent = meteorWrap
+
+	local meteorHead = Instance.new("ImageLabel")
+	meteorHead.Size = UDim2.new(0, 11, 0, 11)
+	meteorHead.AnchorPoint = Vector2.new(0.5, 0.5)
+	meteorHead.Position = UDim2.new(1, 0, 0.5, 0)
+	meteorHead.BackgroundTransparency = 1
+	meteorHead.Image = ICONS.starFill
+	meteorHead.ImageColor3 = Color3.fromRGB(255, 244, 198)
+	meteorHead.Active = false
+	meteorHead.ZIndex = 3
+	meteorHead.Parent = meteorWrap
+
+	-- 保留 V1 经典标题栏（丝绒酒红→深冬冷杉绿渐变 + 流动彩带 + 发光呼吸彩灯串 + 闪光圣诞树）
 	local titleBar = Instance.new("Frame")
 	titleBar.Name = "TitleBar"
 	titleBar.Size = UDim2.new(1, 0, 0, M.titleBarH)
-	titleBar.BackgroundColor3 = Colors.SidebarBg
+	titleBar.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 	titleBar.BorderSizePixel = 0
+	titleBar.ClipsDescendants = true
+	titleBar.ZIndex = 6
 	titleBar.Parent = mainFrame
-	makeCorner(titleBar, 6)
+	makeCorner(titleBar, 8)
+
+	local titleGrad = Instance.new("UIGradient")
+	titleGrad.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(58, 16, 26)),
+		ColorSequenceKeypoint.new(0.45, Color3.fromRGB(18, 32, 25)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(11, 20, 16)),
+	})
+	titleGrad.Parent = titleBar
 
 	local tbf = Instance.new("Frame")
 	tbf.Size = UDim2.new(1, 0, 0, 8)
 	tbf.Position = UDim2.new(0, 0, 1, -8)
-	tbf.BackgroundColor3 = Colors.SidebarBg
+	tbf.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 	tbf.BorderSizePixel = 0
+	tbf.ZIndex = 6
 	tbf.Parent = titleBar
+
+	local tbfGrad = Instance.new("UIGradient")
+	tbfGrad.Color = titleGrad.Color
+	tbfGrad.Parent = tbf
+
+	-- 顶部红金松绿流动圣诞彩带
+	local topGarland = Instance.new("Frame")
+	topGarland.Name = "ChristmasGarland"
+	topGarland.Size = UDim2.new(1, 0, 0, 2.5)
+	topGarland.Position = UDim2.new(0, 0, 0, 0)
+	topGarland.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	topGarland.BorderSizePixel = 0
+	topGarland.ZIndex = 8
+	topGarland.Parent = titleBar
+
+	local garlandGrad = Instance.new("UIGradient")
+	garlandGrad.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(224, 44, 58)),
+		ColorSequenceKeypoint.new(0.22, Color3.fromRGB(255, 224, 126)),
+		ColorSequenceKeypoint.new(0.48, Color3.fromRGB(46, 204, 124)),
+		ColorSequenceKeypoint.new(0.74, Color3.fromRGB(255, 224, 126)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(224, 44, 58)),
+	})
+	garlandGrad.Parent = topGarland
 
 	local tdiv = Instance.new("Frame")
 	tdiv.Size = UDim2.new(1, 0, 0, 1)
 	tdiv.Position = UDim2.new(0, 0, 1, -1)
 	tdiv.BackgroundColor3 = Colors.Divider
 	tdiv.BorderSizePixel = 0
+	tdiv.ZIndex = 7
 	tdiv.Parent = titleBar
 
+	-- 标题栏底部 11 颗真·发光呼吸圣诞彩灯串（带柔光光晕 + 波浪明暗流动）
+	local fairyBulbs = {}
+	local bulbPalette = {
+		Color3.fromRGB(255, 76, 88),
+		Color3.fromRGB(255, 220, 108),
+		Color3.fromRGB(62, 224, 140),
+		Color3.fromRGB(132, 214, 255),
+	}
+	local bulbCount = 11
+	for i = 1, bulbCount do
+		local bCol = bulbPalette[((i - 1) % #bulbPalette) + 1]
+		local bPos = UDim2.new(i / (bulbCount + 1), 0, 1, -2)
+
+		local haloImg = nil
+		if glowAsset ~= "" then
+			haloImg = Instance.new("ImageLabel")
+			haloImg.Name = "FairyHalo_" .. tostring(i)
+			haloImg.Size = UDim2.new(0, 22, 0, 22)
+			haloImg.AnchorPoint = Vector2.new(0.5, 0.5)
+			haloImg.Position = bPos
+			haloImg.BackgroundTransparency = 1
+			haloImg.Image = glowAsset
+			haloImg.ImageColor3 = bCol
+			haloImg.ImageTransparency = 0.45
+			haloImg.Active = false
+			haloImg.ZIndex = 8
+			haloImg.Parent = titleBar
+		end
+
+		local bulb = Instance.new("Frame")
+		bulb.Name = "FairyBulb_" .. tostring(i)
+		bulb.Size = UDim2.new(0, 4.5, 0, 4.5)
+		bulb.AnchorPoint = Vector2.new(0.5, 0.5)
+		bulb.Position = bPos
+		bulb.BackgroundColor3 = bCol
+		bulb.BackgroundTransparency = 0.15
+		bulb.BorderSizePixel = 0
+		bulb.Active = false
+		bulb.ZIndex = 9
+		bulb.Parent = titleBar
+		makeCorner(bulb, 999)
+
+		local hotSpot = Instance.new("Frame")
+		hotSpot.Size = UDim2.new(0, 2, 0, 2)
+		hotSpot.AnchorPoint = Vector2.new(0.5, 0.5)
+		hotSpot.Position = UDim2.new(0.5, 0, 0.5, 0)
+		hotSpot.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		hotSpot.BackgroundTransparency = 0.25
+		hotSpot.BorderSizePixel = 0
+		hotSpot.ZIndex = 10
+		hotSpot.Parent = bulb
+		makeCorner(hotSpot, 999)
+
+		fairyBulbs[i] = { core = bulb, hot = hotSpot, halo = haloImg }
+	end
+
+	-- 保留 V1 圣诞树徽标 + 升级为闪烁星芒树顶星与脉冲挂球
 	local cc = Instance.new("Frame")
-	cc.Size = UDim2.new(0, 13, 0, 13)
-	cc.Position = UDim2.new(0, 10, 0.5, -6.5)
+	cc.Name = "ChristmasTreeBadge"
+	cc.Size = UDim2.new(0, 16, 0, 19)
+	cc.Position = UDim2.new(0, 9, 0.5, -10)
 	cc.BackgroundTransparency = 1
-	cc.ClipsDescendants = true
+	cc.ZIndex = 8
 	cc.Parent = titleBar
 
-	local co = Instance.new("Frame")
-	co.Size = UDim2.new(0, 13, 0, 13)
-	co.BackgroundColor3 = Colors.PurpleAccent
-	co.BorderSizePixel = 0
-	co.Parent = cc
-	makeCorner(co, 999)
+	local starHalo = nil
+	if glowAsset ~= "" then
+		starHalo = Instance.new("ImageLabel")
+		starHalo.Size = UDim2.new(0, 16, 0, 16)
+		starHalo.AnchorPoint = Vector2.new(0.5, 0.5)
+		starHalo.Position = UDim2.new(0.5, 0, 0, 2)
+		starHalo.BackgroundTransparency = 1
+		starHalo.Image = glowAsset
+		starHalo.ImageColor3 = Color3.fromRGB(255, 224, 114)
+		starHalo.ImageTransparency = 0.32
+		starHalo.ZIndex = 9
+		starHalo.Parent = cc
+	end
 
-	local cut = Instance.new("Frame")
-	cut.Size = UDim2.new(0, 11, 0, 11)
-	cut.Position = UDim2.new(0, 3.5, 0, -1.5)
-	cut.BackgroundColor3 = Colors.SidebarBg
-	cut.BorderSizePixel = 0
-	cut.Parent = co
-	makeCorner(cut, 999)
+	local starImg = Instance.new("ImageLabel")
+	starImg.Name = "TreeTopStar"
+	starImg.Size = UDim2.new(0, 7, 0, 7)
+	starImg.AnchorPoint = Vector2.new(0.5, 0.5)
+	starImg.Position = UDim2.new(0.5, 0, 0, 2)
+	starImg.BackgroundTransparency = 1
+	starImg.Image = ICONS.starFill
+	starImg.ImageColor3 = Color3.fromRGB(255, 228, 122)
+	starImg.ZIndex = 11
+	starImg.Parent = cc
+	local starScale = Instance.new("UIScale")
+	starScale.Scale = 1
+	starScale.Parent = starImg
+
+	local tierSpecs = {
+		{ w = 6, h = 4, y = 5, col = Color3.fromRGB(54, 202, 122) },
+		{ w = 10, h = 4, y = 8, col = Color3.fromRGB(38, 168, 98) },
+		{ w = 14, h = 4, y = 11, col = Color3.fromRGB(28, 136, 78) },
+	}
+	for _, ts in ipairs(tierSpecs) do
+		local tier = Instance.new("Frame")
+		tier.Size = UDim2.new(0, ts.w, 0, ts.h)
+		tier.Position = UDim2.new(0.5, -ts.w / 2, 0, ts.y)
+		tier.BackgroundColor3 = ts.col
+		tier.BorderSizePixel = 0
+		tier.ZIndex = 9
+		tier.Parent = cc
+		makeCorner(tier, 2)
+	end
+
+	local trunk = Instance.new("Frame")
+	trunk.Size = UDim2.new(0, 4, 0, 3)
+	trunk.Position = UDim2.new(0.5, -2, 0, 15)
+	trunk.BackgroundColor3 = Color3.fromRGB(168, 108, 62)
+	trunk.BorderSizePixel = 0
+	trunk.ZIndex = 8
+	trunk.Parent = cc
+	makeCorner(trunk, 1)
+
+	local ornamentDot = Instance.new("Frame")
+	ornamentDot.Size = UDim2.new(0, 3.5, 0, 3.5)
+	ornamentDot.Position = UDim2.new(0.5, 1, 0, 10)
+	ornamentDot.BackgroundColor3 = Color3.fromRGB(255, 76, 88)
+	ornamentDot.BorderSizePixel = 0
+	ornamentDot.ZIndex = 10
+	ornamentDot.Parent = cc
+	makeCorner(ornamentDot, 999)
+
+	local ornamentDot2 = Instance.new("Frame")
+	ornamentDot2.Size = UDim2.new(0, 3, 0, 3)
+	ornamentDot2.Position = UDim2.new(0.5, -4, 0, 12)
+	ornamentDot2.BackgroundColor3 = Color3.fromRGB(255, 224, 114)
+	ornamentDot2.BorderSizePixel = 0
+	ornamentDot2.ZIndex = 10
+	ornamentDot2.Parent = cc
+	makeCorner(ornamentDot2, 999)
 
 	local brandTitle = Instance.new("TextLabel")
 	brandTitle.Size = UDim2.new(0, M.brandW, 1, 0)
 	brandTitle.Position = UDim2.new(0, M.brandX, 0, 0)
 	brandTitle.BackgroundTransparency = 1
 	brandTitle.Font = Enum.Font.GothamBold
-	brandTitle.Text = "IDENTICAL"
+	brandTitle.Text = "重型钓鱼"
 	brandTitle.TextColor3 = Colors.PurplePrimary
 	brandTitle.TextSize = M.brandF
 	brandTitle.TextXAlignment = Enum.TextXAlignment.Left
+	brandTitle.ZIndex = 8
 	brandTitle.Parent = titleBar
 
 	local gameSubtitle = Instance.new("TextLabel")
@@ -2850,41 +3744,80 @@ local function buildWindowChrome(screenGui, janitor)
 	gameSubtitle.Position = UDim2.new(0, M.subX, 0, 0)
 	gameSubtitle.BackgroundTransparency = 1
 	gameSubtitle.Font = Enum.Font.Gotham
-	gameSubtitle.Text = "HEAVYWEIGHT FISHING V1.0"
+	gameSubtitle.Text = "重型钓鱼 · 圣诞主题"
 	gameSubtitle.TextColor3 = Colors.PurpleMuted
 	gameSubtitle.TextSize = M.subF
 	gameSubtitle.TextXAlignment = Enum.TextXAlignment.Left
+	gameSubtitle.ZIndex = 8
 	gameSubtitle.Parent = titleBar
 
 	local winControls = Instance.new("Frame")
 	winControls.Size = UDim2.new(0, M.winCtrlW, 1, 0)
 	winControls.Position = UDim2.new(1, M.winCtrlX, 0, 0)
 	winControls.BackgroundTransparency = 1
+	winControls.ZIndex = 9
 	winControls.Parent = titleBar
 
 	local minBtn = Instance.new("TextButton")
 	minBtn.Size = UDim2.new(0, M.ctrlBtnS, 0, M.ctrlBtnS)
 	minBtn.Position = UDim2.new(0, M.ctrlBtnX1, 0.5, M.ctrlBtnY)
 	minBtn.BackgroundColor3 = Colors.ControlBg
+	minBtn.AutoButtonColor = false
 	minBtn.Font = Enum.Font.GothamBold
 	minBtn.Text = "[-]"
 	minBtn.TextColor3 = Colors.PurplePrimary
 	minBtn.TextSize = M.ctrlBtnF
 	minBtn.BorderSizePixel = 0
+	minBtn.ZIndex = 10
 	minBtn.Parent = winControls
-	makeCorner(minBtn, 3)
+	makeCorner(minBtn, 4)
+	local minScale = Instance.new("UIScale")
+	minScale.Scale = 1
+	minScale.Parent = minBtn
 
 	local closeBtn = Instance.new("TextButton")
 	closeBtn.Size = UDim2.new(0, M.ctrlBtnS, 0, M.ctrlBtnS)
 	closeBtn.Position = UDim2.new(0, M.ctrlBtnX2, 0.5, M.ctrlBtnY)
 	closeBtn.BackgroundColor3 = Colors.ControlBg
+	closeBtn.AutoButtonColor = false
 	closeBtn.Font = Enum.Font.GothamBold
 	closeBtn.Text = "[X]"
 	closeBtn.TextColor3 = Colors.AccentRed
 	closeBtn.TextSize = M.ctrlBtnF
 	closeBtn.BorderSizePixel = 0
+	closeBtn.ZIndex = 10
 	closeBtn.Parent = winControls
-	makeCorner(closeBtn, 3)
+	makeCorner(closeBtn, 4)
+	local closeScale = Instance.new("UIScale")
+	closeScale.Scale = 1
+	closeScale.Parent = closeBtn
+
+	if allowHover then
+		trackConn(janitor, minBtn.MouseEnter:Connect(function()
+			if tweenSvc then
+				tweenSvc:Create(minBtn, TweenInfo.new(0.14), { BackgroundColor3 = Colors.RowHover }):Play()
+				tweenSvc:Create(minScale, TweenInfo.new(0.16, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1.08 }):Play()
+			end
+		end))
+		trackConn(janitor, minBtn.MouseLeave:Connect(function()
+			if tweenSvc then
+				tweenSvc:Create(minBtn, TweenInfo.new(0.14), { BackgroundColor3 = Colors.ControlBg }):Play()
+				tweenSvc:Create(minScale, TweenInfo.new(0.16), { Scale = 1 }):Play()
+			end
+		end))
+		trackConn(janitor, closeBtn.MouseEnter:Connect(function()
+			if tweenSvc then
+				tweenSvc:Create(closeBtn, TweenInfo.new(0.14), { BackgroundColor3 = Color3.fromRGB(128, 28, 38), TextColor3 = Color3.fromRGB(255, 255, 255) }):Play()
+				tweenSvc:Create(closeScale, TweenInfo.new(0.16, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1.08 }):Play()
+			end
+		end))
+		trackConn(janitor, closeBtn.MouseLeave:Connect(function()
+			if tweenSvc then
+				tweenSvc:Create(closeBtn, TweenInfo.new(0.14), { BackgroundColor3 = Colors.ControlBg, TextColor3 = Colors.AccentRed }):Play()
+				tweenSvc:Create(closeScale, TweenInfo.new(0.16), { Scale = 1 }):Play()
+			end
+		end))
+	end
 
 	T(titleBar, "Size", "titleBarSize")
 	T(brandTitle, "Size", "brandSize")
@@ -2902,13 +3835,14 @@ local function buildWindowChrome(screenGui, janitor)
 	T(closeBtn, "Position", "ctrlBtnPos2")
 	T(closeBtn, "TextSize", "ctrlBtnF")
 
-	createDraggable(mainFrame, titleBar, janitor)
+	createDraggable(mainFrame, titleBar, janitor, syncAura)
 
 	local bodyFrame = Instance.new("Frame")
 	bodyFrame.Name = "Body"
 	bodyFrame.Size = UDim2.new(1, 0, 1, M.bodyH)
 	bodyFrame.Position = UDim2.new(0, 0, 0, M.bodyY)
 	bodyFrame.BackgroundTransparency = 1
+	bodyFrame.ZIndex = 4
 	bodyFrame.Parent = mainFrame
 	T(bodyFrame, "Size", "bodySize")
 	T(bodyFrame, "Position", "bodyPos")
@@ -2917,7 +3851,10 @@ local function buildWindowChrome(screenGui, janitor)
 	sidebar.Name = "Sidebar"
 	sidebar.Size = UDim2.new(0, M.sideW, 1, 0)
 	sidebar.BackgroundColor3 = Colors.SidebarBg
+	sidebar.BackgroundTransparency = 0.08
 	sidebar.BorderSizePixel = 0
+	sidebar.ClipsDescendants = true
+	sidebar.ZIndex = 4
 	sidebar.Parent = bodyFrame
 	T(sidebar, "Size", "sidebarSize")
 
@@ -2926,6 +3863,7 @@ local function buildWindowChrome(screenGui, janitor)
 	sdiv.Position = UDim2.new(1, -1, 0, 0)
 	sdiv.BackgroundColor3 = Colors.Divider
 	sdiv.BorderSizePixel = 0
+	sdiv.ZIndex = 5
 	sdiv.Parent = sidebar
 
 	local searchBox = Instance.new("TextBox")
@@ -2934,7 +3872,7 @@ local function buildWindowChrome(screenGui, janitor)
 	searchBox.Position = UDim2.new(0, M.searchX, 0, M.searchY)
 	searchBox.BackgroundColor3 = Colors.InputBg
 	searchBox.Font = Enum.Font.Gotham
-	searchBox.PlaceholderText = "搜索..."
+	searchBox.PlaceholderText = "❄ 搜索功能..."
 	searchBox.PlaceholderColor3 = Colors.TextMuted
 	searchBox.Text = ""
 	searchBox.TextColor3 = Colors.TextWhite
@@ -2942,6 +3880,7 @@ local function buildWindowChrome(screenGui, janitor)
 	searchBox.TextXAlignment = Enum.TextXAlignment.Left
 	searchBox.BorderSizePixel = 0
 	searchBox.ClearTextOnFocus = false
+	searchBox.ZIndex = 6
 	searchBox.Parent = sidebar
 	T(searchBox, "Size", "searchSize")
 	T(searchBox, "Position", "searchPos")
@@ -2950,38 +3889,101 @@ local function buildWindowChrome(screenGui, janitor)
 	local sp = Instance.new("UIPadding")
 	sp.PaddingLeft = UDim.new(0, M.searchPadL)
 	sp.Parent = searchBox
-	makeCorner(searchBox, 3)
+	makeCorner(searchBox, 5)
+	local sbStroke = makeStroke(searchBox, Colors.BorderSubtle, 1)
+
+	trackConn(janitor, searchBox.Focused:Connect(function()
+		if tweenSvc then
+			tweenSvc:Create(sbStroke, TweenInfo.new(0.18), { Color = Colors.ChristmasGold }):Play()
+		end
+	end))
+	trackConn(janitor, searchBox.FocusLost:Connect(function()
+		if tweenSvc then
+			tweenSvc:Create(sbStroke, TweenInfo.new(0.18), { Color = Colors.BorderSubtle }):Play()
+		end
+	end))
+
+	-- 丝滑滑动高亮包裹层（保留 V1 丝绒酒红 + 左侧暖金竖条外观，升级为零偏移平滑滑轨）
+	local navWrap = Instance.new("Frame")
+	navWrap.Name = "NavWrap"
+	navWrap.Size = UDim2.new(1, 0, 1, M.navH)
+	navWrap.Position = UDim2.new(0, 0, 0, M.navY)
+	navWrap.BackgroundTransparency = 1
+	navWrap.ClipsDescendants = true
+	navWrap.ZIndex = 5
+	navWrap.Parent = sidebar
+	T(navWrap, "Size", "navSize")
+	T(navWrap, "Position", "navPos")
+
+	local slidingBg = Instance.new("Frame")
+	slidingBg.Name = "SlidingTabHighlight"
+	slidingBg.Size = UDim2.new(1, -(M.navPadLR * 2), 0, M.navBtnH)
+	slidingBg.Position = UDim2.new(0, M.navPadLR, 0, M.navPadTop)
+	slidingBg.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	slidingBg.BorderSizePixel = 0
+	slidingBg.ClipsDescendants = true
+	slidingBg.Visible = false
+	slidingBg.Active = false
+	slidingBg.ZIndex = 5
+	slidingBg.Parent = navWrap
+	makeCorner(slidingBg, 4)
+
+	local slideGrad = Instance.new("UIGradient")
+	slideGrad.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(148, 28, 42)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(102, 20, 30)),
+	})
+	slideGrad.Parent = slidingBg
+	local slideStroke = makeStroke(slidingBg, Colors.ChristmasGold, 1)
+	slideStroke.Transparency = 0.58
+
+	local slidePill = Instance.new("Frame")
+	slidePill.Name = "GlidePill"
+	slidePill.AnchorPoint = Vector2.new(0, 0.5)
+	slidePill.Size = UDim2.new(0, 2.5, 0, M.pillH)
+	slidePill.Position = UDim2.new(0, 2, 0.5, 0)
+	slidePill.BackgroundColor3 = Colors.ChristmasGold
+	slidePill.BorderSizePixel = 0
+	slidePill.ZIndex = 6
+	slidePill.Parent = slidingBg
+	makeCorner(slidePill, 999)
+	T(slidePill, "Size", "pillSize")
 
 	local navList = Instance.new("ScrollingFrame")
 	navList.Name = "NavList"
-	navList.Size = UDim2.new(1, 0, 1, M.navH)
-	navList.Position = UDim2.new(0, 0, 0, M.navY)
+	navList.Size = UDim2.new(1, 0, 1, 0)
 	navList.BackgroundTransparency = 1
 	navList.BorderSizePixel = 0
 	navList.ScrollBarThickness = 2
 	navList.ScrollBarImageColor3 = Colors.BorderSubtle
 	navList.CanvasSize = UDim2.new(0, 0, 0, 0)
 	navList.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	navList.Parent = sidebar
-	T(navList, "Size", "navSize")
-	T(navList, "Position", "navPos")
+	navList.ZIndex = 6
+	navList.Parent = navWrap
 
 	local nl = Instance.new("UIListLayout")
 	nl.SortOrder = Enum.SortOrder.LayoutOrder
-	nl.Padding = UDim.new(0, M.navListPad)
+	nl.Padding = M.navListPadUDim
 	nl.Parent = navList
+	T(nl, "Padding", "navListPadUDim")
 
 	local np = Instance.new("UIPadding")
-	np.PaddingTop = UDim.new(0, M.navPadTop)
-	np.PaddingLeft = UDim.new(0, M.navPadLR)
-	np.PaddingRight = UDim.new(0, M.navPadLR)
+	np.PaddingTop = M.navPadTopUDim
+	np.PaddingBottom = UDim.new(0, 6)
+	np.PaddingLeft = M.navPadLRUDim
+	np.PaddingRight = M.navPadLRUDim
 	np.Parent = navList
+	T(np, "PaddingTop", "navPadTopUDim")
+	T(np, "PaddingLeft", "navPadLRUDim")
+	T(np, "PaddingRight", "navPadLRUDim")
 
 	local contentArea = Instance.new("Frame")
 	contentArea.Name = "ContentArea"
 	contentArea.Size = UDim2.new(1, M.contentW, 1, 0)
 	contentArea.Position = UDim2.new(0, M.contentX, 0, 0)
 	contentArea.BackgroundTransparency = 1
+	contentArea.ClipsDescendants = true
+	contentArea.ZIndex = 4
 	contentArea.Parent = bodyFrame
 	T(contentArea, "Size", "contentSize")
 	T(contentArea, "Position", "contentPos")
@@ -2991,33 +3993,50 @@ local function buildWindowChrome(screenGui, janitor)
 	footerBar.Size = UDim2.new(1, 0, 0, M.footH)
 	footerBar.Position = UDim2.new(0, 0, 1, M.footY)
 	footerBar.BackgroundColor3 = Colors.SidebarBg
+	footerBar.BackgroundTransparency = 0.04
 	footerBar.BorderSizePixel = 0
+	footerBar.ZIndex = 6
 	footerBar.Parent = mainFrame
-	makeCorner(footerBar, 6)
+	makeCorner(footerBar, 7)
 	T(footerBar, "Size", "footerSize")
 	T(footerBar, "Position", "footerPos")
 
 	local ftop = Instance.new("Frame")
 	ftop.Size = UDim2.new(1, 0, 0, 8)
 	ftop.BackgroundColor3 = Colors.SidebarBg
+	ftop.BackgroundTransparency = 0.04
 	ftop.BorderSizePixel = 0
+	ftop.ZIndex = 6
 	ftop.Parent = footerBar
 
 	local fdiv = Instance.new("Frame")
 	fdiv.Size = UDim2.new(1, 0, 0, 1)
 	fdiv.BackgroundColor3 = Colors.Divider
 	fdiv.BorderSizePixel = 0
+	fdiv.ZIndex = 7
 	fdiv.Parent = footerBar
+
+	-- 底栏缓慢旋转的小雪晶
+	local footFlake = Instance.new("ImageLabel")
+	footFlake.Size = UDim2.new(0, 11, 0, 11)
+	footFlake.AnchorPoint = Vector2.new(0.5, 0.5)
+	footFlake.Position = UDim2.new(0, 12, 0.5, 0)
+	footFlake.BackgroundTransparency = 1
+	footFlake.Image = ICONS.snowflake
+	footFlake.ImageColor3 = Colors.ChristmasGold
+	footFlake.ZIndex = 8
+	footFlake.Parent = footerBar
 
 	local footerBrand = Instance.new("TextLabel")
 	footerBrand.Size = UDim2.new(0, M.footBrandW, 1, 0)
-	footerBrand.Position = UDim2.new(0, M.footBrandX, 0, 0)
+	footerBrand.Position = UDim2.new(0, M.footBrandX + 14, 0, 0)
 	footerBrand.BackgroundTransparency = 1
 	footerBrand.Font = Enum.Font.Gotham
-	footerBrand.Text = "Heavyweight Fishing | V1.0"
-	footerBrand.TextColor3 = Colors.TextMuted
+	footerBrand.Text = "重型钓鱼 · 圣诞主题版"
+	footerBrand.TextColor3 = Colors.PurpleMuted
 	footerBrand.TextSize = M.footBrandF
 	footerBrand.TextXAlignment = Enum.TextXAlignment.Left
+	footerBrand.ZIndex = 8
 	footerBrand.Parent = footerBar
 
 	local footerKey = Instance.new("TextLabel")
@@ -3029,21 +4048,199 @@ local function buildWindowChrome(screenGui, janitor)
 	footerKey.TextColor3 = Colors.TextMuted
 	footerKey.TextSize = M.footKeyF
 	footerKey.TextXAlignment = Enum.TextXAlignment.Right
+	footerKey.ZIndex = 8
 	footerKey.Parent = footerBar
 
 	T(footerBrand, "Size", "footBrandSize")
-	T(footerBrand, "Position", "footBrandPos")
 	T(footerBrand, "TextSize", "footBrandF")
 	T(footerKey, "Size", "footKeySize")
 	T(footerKey, "Position", "footKeyPos")
 	T(footerKey, "TextSize", "footKeyF")
 
+	-- 三层景深 60-120FPS 圣诞雪晶 + 闪烁暖金星尘飘落层（Active=false 零拦截）
+	local snowLayer = Instance.new("Frame")
+	snowLayer.Name = "ChristmasSnowLayer"
+	snowLayer.Size = UDim2.new(1, 0, 1, 0)
+	snowLayer.BackgroundTransparency = 1
+	snowLayer.ClipsDescendants = true
+	snowLayer.Active = false
+	snowLayer.ZIndex = 50
+	snowLayer.Parent = mainFrame
+
+	local snowFlakes = {}
+	for i = 1, 28 do
+		local depth = (i % 3) -- 0: 远景雪点/星尘, 1: 中景旋转雪花, 2: 近景雪晶/闪星
+		local isStar = (i % 5 == 0)
+		local isCrystal = (not isStar) and (depth >= 1)
+		local sz = isStar and (6 + (i % 3) * 2)
+			or ((depth == 0) and (4 + (i % 3)) or ((depth == 1) and (8 + (i % 3) * 2) or (11 + (i % 3) * 2)))
+		local baseTrans = isStar and 0.44 or ((depth == 0) and 0.58 or ((depth == 1) and 0.58 or 0.66))
+
+		local inst = Instance.new("ImageLabel")
+		inst.Name = "Snow_" .. tostring(i)
+		inst.Size = UDim2.new(0, sz, 0, sz)
+		inst.AnchorPoint = Vector2.new(0.5, 0.5)
+		inst.BackgroundTransparency = 1
+		if isStar then
+			inst.Image = ICONS.starFill
+			inst.ImageColor3 = (i % 10 == 0) and Color3.fromRGB(255, 224, 118) or Color3.fromRGB(255, 246, 214)
+		elseif isCrystal then
+			inst.Image = ICONS.snowflake
+			inst.ImageColor3 = (i % 6 == 0) and Color3.fromRGB(210, 238, 255) or Color3.fromRGB(246, 251, 255)
+		else
+			inst.Image = (glowAsset ~= "") and glowAsset or ICONS.snowflake
+			inst.ImageColor3 = Color3.fromRGB(240, 248, 255)
+		end
+		inst.ImageTransparency = baseTrans
+		inst.Active = false
+		inst.ZIndex = 50
+		inst.Parent = snowLayer
+
+		local startX = ((i * 67 + 11) % 94) / 100 + 0.03
+		local startY = ((i * 43 + 7) % 100) / 100
+		inst.Position = UDim2.new(startX, 0, startY, 0)
+
+		snowFlakes[i] = {
+			inst = inst,
+			isCrystal = isCrystal,
+			isStar = isStar,
+			baseTrans = baseTrans,
+			x = startX,
+			y = startY,
+			speedY = 0.034 + depth * 0.017 + ((i % 4) * 0.006),
+			swayFreq = 0.85 + ((i % 5) * 0.18),
+			swayAmp = 0.016 + depth * 0.008,
+			phase = i * 1.13,
+			rotSpeed = (i % 2 == 0 and 1 or -1) * (18 + depth * 12),
+		}
+	end
+
+	-- 60-120FPS 统一圣诞特效主引擎（飘雪、呼吸彩灯波、流光边框、流动彩带、树星闪烁、流星与标题扫光）
+	if runSvc then
+		local elapsed = 0
+		local nextSheenAt = 1.4
+		local nextMeteorAt = 2.6
+		local meteorActive = false
+		local meteorAge = 0
+		local meteorDur = 0.85
+		local meteorSX, meteorSY = -0.15, 0.18
+
+		trackConn(janitor, runSvc.RenderStepped:Connect(function(dt)
+			if outerAura and outerAura.Parent then
+				outerAura.Visible = mainFrame.Visible
+			end
+			if not mainFrame or not mainFrame.Parent or not mainFrame.Visible then
+				return
+			end
+			local step = math.min(dt, 0.05)
+			elapsed = elapsed + step
+
+			-- 1. 流光边框 + 流动圣诞彩带 + 呼吸外晕 + 底栏旋转雪花
+			mainStrokeGrad.Rotation = (35 + elapsed * 24) % 360
+			garlandGrad.Offset = Vector2.new(math.sin(elapsed * 0.85) * 0.45, 0)
+			footFlake.Rotation = (elapsed * 30) % 360
+			if outerAura then
+				outerAura.ImageTransparency = 0.68 + 0.10 * (0.5 + 0.5 * math.sin(elapsed * 1.9))
+			end
+
+			-- 2. 圣诞树顶星呼吸闪烁 + 挂球微光
+			local starPulse = 0.5 + 0.5 * math.sin(elapsed * 3.4)
+			starScale.Scale = 0.88 + 0.24 * starPulse
+			if starHalo then
+				starHalo.ImageTransparency = 0.18 + 0.42 * (1 - starPulse)
+			end
+			ornamentDot.BackgroundTransparency = 0.05 + 0.35 * (0.5 + 0.5 * math.sin(elapsed * 4.1 + 1.2))
+			ornamentDot2.BackgroundTransparency = 0.05 + 0.35 * (0.5 + 0.5 * math.sin(elapsed * 4.1 + 3.8))
+
+			-- 3. 11 颗真·发光彩灯波浪呼吸流转
+			for i = 1, #fairyBulbs do
+				local b = fairyBulbs[i]
+				local wave = 0.5 + 0.5 * math.sin(elapsed * 3.1 - i * 0.68)
+				local boost = wave * wave
+				b.core.BackgroundTransparency = 0.42 - boost * 0.40
+				b.hot.BackgroundTransparency = 0.72 - boost * 0.68
+				if b.halo then
+					local hSz = 16 + boost * 10
+					b.halo.Size = UDim2.new(0, hSz, 0, hSz)
+					b.halo.ImageTransparency = 0.78 - boost * 0.58
+				end
+			end
+
+			-- 4. 底层极光呼吸缓慢漂移
+			for i = 1, #auroraOrbs do
+				local o = auroraOrbs[i]
+				local sp = o.spec
+				local ox = sp.x + math.sin(elapsed * sp.spd + sp.ph) * 0.05
+				local oy = sp.y + math.cos(elapsed * sp.spd * 0.8 + sp.ph) * 0.04
+				o.inst.Position = UDim2.new(ox, 0, oy, 0)
+				o.inst.ImageTransparency = sp.baseT + 0.04 * math.sin(elapsed * 1.1 + sp.ph)
+			end
+
+			-- 5. 标题栏周期暖金扫光
+			if elapsed >= nextSheenAt then
+				nextSheenAt = elapsed + 4.4
+				playSheenSweep(titleBar, tweenSvc, Color3.fromRGB(255, 236, 178), 0.75, 0.24)
+			end
+
+			-- 6. 偶发背景金色流星划过
+			if not meteorActive and elapsed >= nextMeteorAt then
+				meteorActive = true
+				meteorAge = 0
+				meteorDur = 0.72 + (math.random() * 0.28)
+				meteorSX = -0.18 + math.random() * 0.35
+				meteorSY = 0.14 + math.random() * 0.36
+				meteorWrap.Visible = true
+			end
+			if meteorActive then
+				meteorAge = meteorAge + step
+				local mt = meteorAge / meteorDur
+				if mt >= 1 then
+					meteorActive = false
+					meteorWrap.Visible = false
+					nextMeteorAt = elapsed + 4.8 + math.random() * 3.4
+				else
+					local ease = 1 - (1 - mt) * (1 - mt)
+					meteorWrap.Position = UDim2.new(meteorSX + ease * 1.25, 0, meteorSY + ease * 0.42, 0)
+					local fade = math.sin(mt * math.pi)
+					meteorWrap.BackgroundTransparency = 1 - fade * 0.65
+					meteorHead.ImageTransparency = 1 - fade * 0.92
+					meteorHead.Rotation = (elapsed * 180) % 360
+				end
+			end
+
+			-- 7. 三层视差 60-120FPS 圣诞飘雪与闪烁星尘
+			for i = 1, #snowFlakes do
+				local f = snowFlakes[i]
+				f.y = f.y + f.speedY * step
+				if f.y > 1.04 then
+					f.y = -0.04
+					f.x = ((f.x * 1.39 + 0.21) % 0.94) + 0.03
+				end
+				local sway = math.sin(elapsed * f.swayFreq + f.phase) * f.swayAmp
+					+ math.sin(elapsed * 0.62 + f.phase * 1.7) * (f.swayAmp * 0.38)
+				f.inst.Position = UDim2.new(math.clamp(f.x + sway, 0.01, 0.99), 0, f.y, 0)
+				local edgeFade = math.clamp((f.y + 0.03) / 0.14, 0, 1) * math.clamp((1.03 - f.y) / 0.16, 0, 1)
+				local twinkle = f.isStar and (0.48 + 0.52 * (0.5 + 0.5 * math.sin(elapsed * 4.2 + f.phase))) or 1
+				local alpha = (1 - f.baseTrans) * edgeFade * twinkle
+				f.inst.ImageTransparency = 1 - alpha
+				if f.isCrystal or f.isStar then
+					f.inst.Rotation = (elapsed * f.rotSpeed + f.phase * 28) % 360
+				end
+			end
+		end))
+	end
+
 	return {
 		mainFrame = mainFrame,
+		mainScale = mainScale,
+		titleBar = titleBar,
+		syncAura = syncAura,
 		minBtn = minBtn,
 		closeBtn = closeBtn,
 		searchBox = searchBox,
+		navWrap = navWrap,
 		navList = navList,
+		slidingBg = slidingBg,
 		contentArea = contentArea,
 	}
 end
@@ -3053,6 +4250,8 @@ function Framework.Init(deps)
 	local configMod = deps and deps.Config
 	local tweenSvc = Services.Get("TweenService")
 	local uis = Services.Get("UserInputService")
+	local allowHover = (uis == nil) or (not uis.TouchEnabled)
+	local glowAsset = Theme.GetArt("glow")
 
 	if configMod then
 		Theme.ApplyWindowSize(configMod.Get("WindowSize"))
@@ -3063,11 +4262,13 @@ function Framework.Init(deps)
 	local rowSearchIndex = {}
 	local tabFrames = {}
 	local tabButtons = {}
+	local tabCount = 0
 	local controlRegistry = {}
 
 	local screenGui = Instance.new("ScreenGui")
 	screenGui.Name = "IdenticalHeavyweightFishing"
 	screenGui.ResetOnSpawn = false
+	screenGui.IgnoreGuiInset = true
 	screenGui.DisplayOrder = 100
 	screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	Compat.AttachGui(screenGui)
@@ -3079,7 +4280,9 @@ function Framework.Init(deps)
 		end)
 	end
 
-	local notifContainer, showNotification, clearAllNotifications = buildNotificationSystem(screenGui, tweenSvc, function()
+	local spawnSparkles, spawnRipple = buildVfxEngine(screenGui, janitor, tweenSvc)
+
+	local notifContainer, showNotification, clearAllNotifications = buildNotificationSystem(screenGui, janitor, tweenSvc, function()
 		return isRunning
 	end, function()
 		return configMod ~= nil and configMod.Get("StealthMode") == true
@@ -3090,6 +4293,20 @@ function Framework.Init(deps)
 	local floatingCrescent = nil
 	local audioRestoreRow = nil
 	local audioRestoreConns = {}
+
+	pcall(buildTouchShield, janitor, mainFrame, function()
+		return floatingCrescent
+	end)
+
+	-- 启动瞬间给圣诞树徽标来一簇欢迎星雪特效
+	task.delay(0.18, function()
+		if isRunning and chrome.titleBar and chrome.titleBar.Parent and mainFrame.Visible then
+			local tree = chrome.titleBar:FindFirstChild("ChristmasTreeBadge")
+			if tree then
+				spawnSparkles(tree, 8, nil, true, Color3.fromRGB(255, 224, 122))
+			end
+		end
+	end)
 
 	local function getGameAudioContainer()
 		local pg = Services.GetPlayerGui()
@@ -3245,6 +4462,9 @@ function Framework.Init(deps)
 		end
 		local stealth = (configMod ~= nil and configMod.Get("StealthMode") == true)
 		local minimized = (mainFrame.Visible == false)
+		if chrome.syncAura then
+			pcall(chrome.syncAura)
+		end
 		if stealth then
 			if floatingCrescent then
 				floatingCrescent.Visible = false
@@ -3278,9 +4498,54 @@ function Framework.Init(deps)
 		end
 	end
 
+	local togglingVis = false
 	local function toggleVisibility()
-		mainFrame.Visible = not mainFrame.Visible
-		syncStealthVisibility()
+		if togglingVis then
+			return
+		end
+		local mainScale = chrome.mainScale
+		local fcScale = floatingCrescent and floatingCrescent:FindFirstChild("AnimScale")
+		if mainFrame.Visible then
+			if tweenSvc and mainScale then
+				togglingVis = true
+				local tw = tweenSvc:Create(
+					mainScale,
+					TweenInfo.new(0.16, Enum.EasingStyle.Quint, Enum.EasingDirection.In),
+					{ Scale = 0.86 }
+				)
+				tw:Play()
+				tw.Completed:Once(function()
+					mainFrame.Visible = false
+					mainScale.Scale = 1
+					syncStealthVisibility()
+					if floatingCrescent and floatingCrescent.Visible and fcScale then
+						fcScale.Scale = 0.42
+						tweenSvc:Create(
+							fcScale,
+							TweenInfo.new(0.34, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+							{ Scale = 1 }
+						):Play()
+						spawnSparkles(floatingCrescent, 8, nil, true, Color3.fromRGB(255, 222, 122))
+					end
+					togglingVis = false
+				end)
+			else
+				mainFrame.Visible = false
+				syncStealthVisibility()
+			end
+		else
+			mainFrame.Visible = true
+			syncStealthVisibility()
+			if tweenSvc and mainScale then
+				mainScale.Scale = 0.86
+				tweenSvc:Create(
+					mainScale,
+					TweenInfo.new(0.34, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+					{ Scale = 1 }
+				):Play()
+				playSheenSweep(chrome.titleBar, tweenSvc, Color3.fromRGB(255, 236, 178), 0.65, 0.28)
+			end
+		end
 	end
 
 	if janitor then
@@ -3292,32 +4557,44 @@ function Framework.Init(deps)
 		end
 	end
 
-	-- 启动时先清掉可能残留的历史注入按钮，并按初始配置同步隐藏状态
 	pcall(destroyAudioRestoreRow)
 
 	floatingCrescent = buildFloatingCrescent(screenGui, janitor, tweenSvc, toggleVisibility)
 	pcall(syncStealthVisibility)
 
-	trackConn(
-		janitor,
-		chrome.minBtn.MouseButton1Click:Connect(toggleVisibility)
-	)
-	trackConn(
-		janitor,
-		chrome.closeBtn.MouseButton1Click:Connect(function()
-			if type(unloadHandler) == "function" then
-				pcall(unloadHandler)
-			end
-		end)
-	)
+	trackConn(janitor, chrome.minBtn.MouseButton1Click:Connect(toggleVisibility))
+	trackConn(janitor, chrome.closeBtn.MouseButton1Click:Connect(function()
+		if type(unloadHandler) == "function" then
+			pcall(unloadHandler)
+		end
+	end))
 
 	trackConn(
 		janitor,
 		chrome.searchBox:GetPropertyChangedSignal("Text"):Connect(function()
 			local q = string.lower(chrome.searchBox.Text)
+			local touchedGroups = {}
 			for _, item in ipairs(rowSearchIndex) do
 				if item.frame and item.frame.Parent then
-					item.frame.Visible = (q == "" or string.find(item.query, q, 1, true) ~= nil)
+					local condHidden = (item.frame:GetAttribute("HWCondHidden") == true)
+					local vis = (not condHidden) and (q == "" or string.find(item.query, q, 1, true) ~= nil)
+					item.frame.Visible = vis
+					local grp = item.frame.Parent
+					if grp and grp:IsA("Frame") and grp:GetAttribute("IsCardGroup") then
+						if touchedGroups[grp] == nil then
+							touchedGroups[grp] = false
+						end
+						if vis then
+							touchedGroups[grp] = true
+						end
+					end
+				end
+			end
+			for grp, hasVis in pairs(touchedGroups) do
+				if grp:GetAttribute("HWCondHidden") == true then
+					grp.Visible = false
+				else
+					grp.Visible = (q == "" or hasVis)
 				end
 			end
 		end)
@@ -3342,6 +4619,68 @@ function Framework.Init(deps)
 			end)
 		)
 	end
+
+	-- 真实绝对坐标同步的零偏移丝绒红滑动高亮框
+	local activeTabName = nil
+	local activeSlideTween = nil
+	local function updateSlidingHighlight(tabName, animate)
+		local btn = tabButtons[tabName]
+		local sBg = chrome.slidingBg
+		local wrap = chrome.navWrap
+		if not btn or not sBg or not wrap or not btn.Parent then
+			return
+		end
+		local scale = (chrome.mainScale and chrome.mainScale.Scale) or 1
+		if scale < 0.05 then
+			scale = 1
+		end
+		local relX = (btn.AbsolutePosition.X - wrap.AbsolutePosition.X) / scale
+		local relY = (btn.AbsolutePosition.Y - wrap.AbsolutePosition.Y) / scale
+		local w = btn.AbsoluteSize.X / scale
+		local h = btn.AbsoluteSize.Y / scale
+		if w <= 1 or h <= 1 then
+			local M = Theme.M
+			relX = M.navPadLR
+			w = math.max(50, wrap.AbsoluteSize.X - M.navPadLR * 2)
+			h = M.navBtnH
+			relY = M.navPadTop + ((btn.LayoutOrder - 1) * (M.navBtnH + M.navListPad)) - chrome.navList.CanvasPosition.Y
+		end
+		local targetPos = UDim2.new(0, relX, 0, relY)
+		local targetSize = UDim2.new(0, w, 0, h)
+		sBg.Visible = true
+		if activeSlideTween then
+			pcall(function()
+				activeSlideTween:Cancel()
+			end)
+			activeSlideTween = nil
+		end
+		if animate and tweenSvc then
+			activeSlideTween = tweenSvc:Create(
+				sBg,
+				TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+				{ Position = targetPos, Size = targetSize }
+			)
+			activeSlideTween:Play()
+		else
+			sBg.Position = targetPos
+			sBg.Size = targetSize
+		end
+	end
+
+	trackConn(janitor, chrome.navList:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+		if activeTabName then
+			updateSlidingHighlight(activeTabName, false)
+		end
+	end))
+	trackConn(janitor, chrome.navWrap:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		if activeTabName then
+			task.defer(function()
+				if isRunning and activeTabName then
+					updateSlidingHighlight(activeTabName, false)
+				end
+			end)
+		end
+	end))
 
 	local ui = {}
 	ui.ScreenGui = screenGui
@@ -3381,6 +4720,21 @@ function Framework.Init(deps)
 		local winSize = configMod and configMod.Get("WindowSize") or "手机"
 		Theme.ApplyWindowSize(winSize)
 		Theme.RefreshTracked()
+		if chrome.syncAura then
+			pcall(chrome.syncAura)
+		end
+		if activeTabName then
+			task.defer(function()
+				if isRunning and activeTabName then
+					updateSlidingHighlight(activeTabName, false)
+				end
+			end)
+			task.delay(0.06, function()
+				if isRunning and activeTabName then
+					updateSlidingHighlight(activeTabName, false)
+				end
+			end)
+		end
 	end
 
 	function ui.BindControl(configKey, handle)
@@ -3400,38 +4754,52 @@ function Framework.Init(deps)
 
 	function ui.SwitchTab(tabName)
 		local Colors = Theme.Colors
-		for name, frame in pairs(tabFrames) do
-			frame.Visible = (name == tabName)
+		local changed = (activeTabName ~= tabName)
+		local wasInit = (activeTabName ~= nil)
+		activeTabName = tabName
+
+		updateSlidingHighlight(tabName, wasInit and changed)
+		if not wasInit then
+			task.defer(function()
+				if isRunning and activeTabName == tabName then
+					updateSlidingHighlight(tabName, false)
+				end
+			end)
+		elseif changed then
+			playSheenSweep(chrome.slidingBg, tweenSvc, Color3.fromRGB(255, 236, 178), 0.44, 0.36)
 		end
+
+		for name, frame in pairs(tabFrames) do
+			local isTarget = (name == tabName)
+			frame.Visible = isTarget
+			if isTarget and changed and wasInit and tweenSvc then
+				frame.Position = UDim2.new(0, 0, 0, 14)
+				tweenSvc:Create(
+					frame,
+					TweenInfo.new(0.26, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+					{ Position = UDim2.new(0, 0, 0, 0) }
+				):Play()
+			else
+				frame.Position = UDim2.new(0, 0, 0, 0)
+			end
+		end
+
 		for name, btn in pairs(tabButtons) do
-			local pill = btn:FindFirstChild("ActivePill")
+			btn.BackgroundTransparency = 1
 			if name == tabName then
 				if tweenSvc then
-					tweenSvc:Create(
-						btn,
-						TweenInfo.new(0.15),
-						{ BackgroundColor3 = Colors.PurpleDark, TextColor3 = Colors.TextWhite }
-					):Play()
+					tweenSvc:Create(btn, TweenInfo.new(0.18), { TextColor3 = Colors.TextWhite }):Play()
 				else
-					btn.BackgroundColor3 = Colors.PurpleDark
 					btn.TextColor3 = Colors.TextWhite
 				end
-				if pill then
-					pill.Visible = true
+				if changed and wasInit then
+					spawnSparkles(btn, 6, nil, false)
 				end
 			else
 				if tweenSvc then
-					tweenSvc:Create(
-						btn,
-						TweenInfo.new(0.15),
-						{ BackgroundColor3 = Colors.SidebarBg, TextColor3 = Colors.TextSubtle }
-					):Play()
+					tweenSvc:Create(btn, TweenInfo.new(0.18), { TextColor3 = Colors.TextSubtle }):Play()
 				else
-					btn.BackgroundColor3 = Colors.SidebarBg
 					btn.TextColor3 = Colors.TextSubtle
-				end
-				if pill then
-					pill.Visible = false
 				end
 			end
 		end
@@ -3442,18 +4810,24 @@ function Framework.Init(deps)
 		local Colors = Theme.Colors
 		local T = Theme.Track
 
+		tabCount = tabCount + 1
+
 		local btn = Instance.new("TextButton")
 		btn.Name = "TabBtn_" .. name
-		btn.Size = UDim2.new(1, 0, 0, M.navBtnH)
-		btn.BackgroundColor3 = Colors.SidebarBg
+		btn.LayoutOrder = tabCount
+		btn.Size = M.navBtnSize
+		btn.BackgroundColor3 = Colors.RowHover
+		btn.BackgroundTransparency = 1
+		btn.AutoButtonColor = false
 		btn.Font = Enum.Font.GothamBold
 		btn.Text = name
 		btn.TextColor3 = Colors.TextSubtle
 		btn.TextSize = M.navBtnF
 		btn.TextXAlignment = Enum.TextXAlignment.Left
 		btn.BorderSizePixel = 0
+		btn.ZIndex = 6
 		btn.Parent = chrome.navList
-		makeCorner(btn, 3)
+		makeCorner(btn, 4)
 		T(btn, "Size", "navBtnSize")
 		T(btn, "TextSize", "navBtnF")
 
@@ -3461,17 +4835,18 @@ function Framework.Init(deps)
 		pad.PaddingLeft = UDim.new(0, M.navBtnPadL)
 		pad.Parent = btn
 
-		local pill = Instance.new("Frame")
-		pill.Name = "ActivePill"
-		pill.Size = UDim2.new(0, 2, 0, M.pillH)
-		pill.Position = UDim2.new(0, M.pillX, 0.5, M.pillY)
-		pill.BackgroundColor3 = Colors.PurpleAccent
-		pill.BorderSizePixel = 0
-		pill.Visible = false
-		pill.Parent = btn
-		makeCorner(pill, 1)
-		T(pill, "Size", "pillSize")
-		T(pill, "Position", "pillPos")
+		if allowHover then
+			trackConn(janitor, btn.MouseEnter:Connect(function()
+				if activeTabName ~= name and tweenSvc then
+					tweenSvc:Create(btn, TweenInfo.new(0.14), { BackgroundTransparency = 0.52 }):Play()
+				end
+			end))
+			trackConn(janitor, btn.MouseLeave:Connect(function()
+				if activeTabName ~= name and tweenSvc then
+					tweenSvc:Create(btn, TweenInfo.new(0.14), { BackgroundTransparency = 1 }):Play()
+				end
+			end))
+		end
 
 		trackConn(janitor, btn.MouseButton1Click:Connect(function()
 			ui.SwitchTab(name)
@@ -3487,6 +4862,7 @@ function Framework.Init(deps)
 		page.CanvasSize = UDim2.new(0, 0, 0, 0)
 		page.AutomaticCanvasSize = Enum.AutomaticSize.Y
 		page.Visible = false
+		page.ZIndex = 4
 		page.Parent = chrome.contentArea
 
 		local pl = Instance.new("UIListLayout")
@@ -3520,8 +4896,17 @@ function Framework.Init(deps)
 		hdr.BackgroundTransparency = 1
 		hdr.Parent = parent
 
+		local flakeIc = Instance.new("ImageLabel")
+		flakeIc.Size = UDim2.new(0, 11, 0, 11)
+		flakeIc.Position = UDim2.new(0, 0, 0.5, -5.5)
+		flakeIc.BackgroundTransparency = 1
+		flakeIc.Image = ICONS.snowflake
+		flakeIc.ImageColor3 = Colors.ChristmasGold
+		flakeIc.Parent = hdr
+
 		local lbl = Instance.new("TextLabel")
-		lbl.Size = UDim2.new(1, 0, 1, 0)
+		lbl.Size = UDim2.new(1, -15, 1, 0)
+		lbl.Position = UDim2.new(0, 15, 0, 0)
 		lbl.BackgroundTransparency = 1
 		lbl.Font = Enum.Font.GothamBold
 		lbl.Text = string.upper(tostring(text or ""))
@@ -3542,10 +4927,13 @@ function Framework.Init(deps)
 		group.Size = UDim2.new(1, 0, 0, 0)
 		group.AutomaticSize = Enum.AutomaticSize.Y
 		group.BackgroundColor3 = Colors.RowNormal
+		group.BackgroundTransparency = 0.08
 		group.BorderSizePixel = 0
+		group.ClipsDescendants = true
+		group:SetAttribute("IsCardGroup", true)
 		group.Parent = parent
 		makeStroke(group, Colors.BorderSubtle, 1)
-		makeCorner(group, 5)
+		makeCorner(group, 6)
 		local l = Instance.new("UIListLayout")
 		l.SortOrder = Enum.SortOrder.LayoutOrder
 		l.Padding = UDim.new(0, 0)
@@ -3562,6 +4950,7 @@ function Framework.Init(deps)
 		local row = Instance.new("Frame")
 		row.Size = UDim2.new(1, 0, 0, M.rowH)
 		row.BackgroundColor3 = Colors.RowNormal
+		row.BackgroundTransparency = 1
 		row.BorderSizePixel = 0
 		row.Parent = parent
 
@@ -3586,6 +4975,7 @@ function Framework.Init(deps)
 		tl.TextColor3 = Colors.TextWhite
 		tl.TextSize = M.rowTitleF
 		tl.TextXAlignment = Enum.TextXAlignment.Left
+		tl.TextTruncate = Enum.TextTruncate.AtEnd
 		tl.Parent = tf
 
 		local dl = Instance.new("TextLabel")
@@ -3598,6 +4988,7 @@ function Framework.Init(deps)
 		dl.TextColor3 = Colors.TextMuted
 		dl.TextSize = M.rowDescF
 		dl.TextXAlignment = Enum.TextXAlignment.Left
+		dl.TextTruncate = Enum.TextTruncate.AtEnd
 		dl.Parent = tf
 
 		T(row, "Size", "rowSize")
@@ -3609,16 +5000,19 @@ function Framework.Init(deps)
 		T(dl, "Position", "rowDescPos")
 		T(dl, "TextSize", "rowDescF")
 
-		trackConn(janitor, row.MouseEnter:Connect(function()
-			if tweenSvc then
-				tweenSvc:Create(row, TweenInfo.new(0.15), { BackgroundColor3 = Colors.RowHover }):Play()
-			end
-		end))
-		trackConn(janitor, row.MouseLeave:Connect(function()
-			if tweenSvc then
-				tweenSvc:Create(row, TweenInfo.new(0.15), { BackgroundColor3 = Colors.RowNormal }):Play()
-			end
-		end))
+		if allowHover then
+			trackConn(janitor, row.MouseEnter:Connect(function()
+				if tweenSvc then
+					row.BackgroundColor3 = Colors.RowHover
+					tweenSvc:Create(row, TweenInfo.new(0.15), { BackgroundTransparency = 0.25 }):Play()
+				end
+			end))
+			trackConn(janitor, row.MouseLeave:Connect(function()
+				if tweenSvc then
+					tweenSvc:Create(row, TweenInfo.new(0.15), { BackgroundTransparency = 1 }):Play()
+				end
+			end))
+		end
 
 		if indexSearch ~= false then
 			table.insert(rowSearchIndex, {
@@ -3665,39 +5059,77 @@ function Framework.Init(deps)
 		btn.Size = UDim2.new(0, M.tglW, 0, M.tglH)
 		btn.Position = UDim2.new(1, -M.tglW, 0.5, M.tglY)
 		btn.BackgroundColor3 = state and Colors.PurpleAccent or Colors.ControlBg
+		btn.AutoButtonColor = false
 		btn.Text = ""
 		btn.BorderSizePixel = 0
 		btn.Parent = row
 		makeCorner(btn, 999)
+		local tglStroke = makeStroke(btn, state and Colors.ChristmasGold or Colors.BorderSubtle, 1)
+		tglStroke.Transparency = state and 0.35 or 0.55
+
+		local tglGlow = nil
+		if glowAsset ~= "" then
+			tglGlow = Instance.new("ImageLabel")
+			tglGlow.Size = UDim2.new(1.9, 0, 2.4, 0)
+			tglGlow.AnchorPoint = Vector2.new(0.5, 0.5)
+			tglGlow.Position = UDim2.new(0.5, 0, 0.5, 0)
+			tglGlow.BackgroundTransparency = 1
+			tglGlow.Image = glowAsset
+			tglGlow.ImageColor3 = Color3.fromRGB(246, 74, 88)
+			tglGlow.ImageTransparency = state and 0.42 or 1
+			tglGlow.Active = false
+			tglGlow.ZIndex = btn.ZIndex - 1
+			tglGlow.Parent = btn
+		end
 
 		local knob = Instance.new("Frame")
+		knob.AnchorPoint = Vector2.new(0, 0.5)
 		knob.Size = UDim2.new(0, M.knobS, 0, M.knobS)
 		knob.Position = state and M.knobOn or M.knobOff
 		knob.BackgroundColor3 = Colors.TextWhite
 		knob.BorderSizePixel = 0
 		knob.Parent = btn
 		makeCorner(knob, 999)
+		local knobScale = Instance.new("UIScale")
+		knobScale.Scale = 1
+		knobScale.Parent = knob
 
 		T(btn, "Size", "tglSize")
 		T(btn, "Position", "tglPos")
 		T(knob, "Size", "knobSize")
 
-		local function updateVisuals()
+		local function updateVisuals(fromUser)
 			local curM = Theme.M
 			local targetBg = state and Colors.PurpleAccent or Colors.ControlBg
 			local targetPos = state and curM.knobOn or curM.knobOff
+			local targetSt = state and Colors.ChristmasGold or Colors.BorderSubtle
 			if tweenSvc then
-				tweenSvc:Create(btn, TweenInfo.new(0.15), { BackgroundColor3 = targetBg }):Play()
-				tweenSvc:Create(knob, TweenInfo.new(0.15), { Position = targetPos }):Play()
+				tweenSvc:Create(btn, TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { BackgroundColor3 = targetBg }):Play()
+				tweenSvc:Create(knob, TweenInfo.new(0.26, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Position = targetPos }):Play()
+				tweenSvc:Create(tglStroke, TweenInfo.new(0.2), { Color = targetSt, Transparency = state and 0.35 or 0.55 }):Play()
+				if tglGlow then
+					tweenSvc:Create(tglGlow, TweenInfo.new(0.24), { ImageTransparency = state and 0.42 or 1 }):Play()
+				end
+				if fromUser then
+					knobScale.Scale = 1.22
+					tweenSvc:Create(knobScale, TweenInfo.new(0.26, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+				end
 			else
 				btn.BackgroundColor3 = targetBg
 				knob.Position = targetPos
+				tglStroke.Color = targetSt
+				if tglGlow then
+					tglGlow.ImageTransparency = state and 0.42 or 1
+				end
+			end
+			if fromUser and state then
+				spawnSparkles(btn, 7, nil, true, Colors.ChristmasGold)
 			end
 		end
 
 		trackConn(janitor, btn.MouseButton1Click:Connect(function()
 			state = not state
-			updateVisuals()
+			updateVisuals(true)
 			if type(callback) == "function" then
 				callback(state)
 			end
@@ -3711,7 +5143,7 @@ function Framework.Init(deps)
 					return
 				end
 				state = nextState
-				updateVisuals()
+				updateVisuals(false)
 				if not silent and type(callback) == "function" then
 					callback(state)
 				end
@@ -3777,6 +5209,7 @@ function Framework.Init(deps)
 		T(container, "Size", "sldCSize")
 		T(container, "Position", "sldCPos")
 		T(valLabel, "Size", "sldValSize")
+		T(valLabel, "Position", "sldValPos")
 		T(valLabel, "TextSize", "sldValF")
 		T(track, "Size", "sldTSize")
 		T(track, "Position", "sldTPos")
@@ -3784,10 +5217,44 @@ function Framework.Init(deps)
 		local pct = math.clamp((currentVal - minVal) / span, 0, 1)
 		local fill = Instance.new("Frame")
 		fill.Size = UDim2.new(pct, 0, 1, 0)
-		fill.BackgroundColor3 = Colors.PurpleAccent
+		fill.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 		fill.BorderSizePixel = 0
 		fill.Parent = track
 		makeCorner(fill, 999)
+		local fillGrad = Instance.new("UIGradient")
+		fillGrad.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Colors.ChristmasRed or Colors.PurpleAccent),
+			ColorSequenceKeypoint.new(1, Colors.ChristmasGold or Colors.PurplePrimary),
+		})
+		fillGrad.Parent = fill
+
+		-- 精致暖金发光拖动圆球
+		local thumb = Instance.new("Frame")
+		thumb.Name = "SliderThumb"
+		thumb.Size = UDim2.new(0, 10, 0, 10)
+		thumb.AnchorPoint = Vector2.new(0.5, 0.5)
+		thumb.Position = UDim2.new(pct, 0, 0.5, 0)
+		thumb.BackgroundColor3 = Color3.fromRGB(255, 250, 236)
+		thumb.BorderSizePixel = 0
+		thumb.ZIndex = track.ZIndex + 2
+		thumb.Parent = track
+		makeCorner(thumb, 999)
+		makeStroke(thumb, Colors.ChristmasGold, 1.5)
+
+		local thumbGlow = nil
+		if glowAsset ~= "" then
+			thumbGlow = Instance.new("ImageLabel")
+			thumbGlow.Size = UDim2.new(2.8, 0, 2.8, 0)
+			thumbGlow.AnchorPoint = Vector2.new(0.5, 0.5)
+			thumbGlow.Position = UDim2.new(0.5, 0, 0.5, 0)
+			thumbGlow.BackgroundTransparency = 1
+			thumbGlow.Image = glowAsset
+			thumbGlow.ImageColor3 = Colors.ChristmasGold
+			thumbGlow.ImageTransparency = 0.65
+			thumbGlow.Active = false
+			thumbGlow.ZIndex = track.ZIndex + 1
+			thumbGlow.Parent = thumb
+		end
 
 		local sliding = false
 		local slideInputType = nil
@@ -3801,6 +5268,7 @@ function Framework.Init(deps)
 			end
 			currentVal = val
 			fill.Size = UDim2.new(rel, 0, 1, 0)
+			thumb.Position = UDim2.new(rel, 0, 0.5, 0)
 			valLabel.Text = formatVal(val)
 			if type(callback) == "function" then
 				callback(val)
@@ -3813,6 +5281,12 @@ function Framework.Init(deps)
 			then
 				sliding = true
 				slideInputType = input.UserInputType
+				if tweenSvc then
+					tweenSvc:Create(thumb, TweenInfo.new(0.18, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Size = UDim2.new(0, 14, 0, 14) }):Play()
+					if thumbGlow then
+						tweenSvc:Create(thumbGlow, TweenInfo.new(0.15), { ImageTransparency = 0.22 }):Play()
+					end
+				end
 				updateFromX(input.Position.X)
 			end
 		end))
@@ -3825,6 +5299,12 @@ function Framework.Init(deps)
 					if not slideInputType or input.UserInputType == slideInputType then
 						sliding = false
 						slideInputType = nil
+						if tweenSvc then
+							tweenSvc:Create(thumb, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Size = UDim2.new(0, 10, 0, 10) }):Play()
+							if thumbGlow then
+								tweenSvc:Create(thumbGlow, TweenInfo.new(0.2), { ImageTransparency = 0.65 }):Play()
+							end
+						end
 					end
 				end
 			end))
@@ -3850,6 +5330,7 @@ function Framework.Init(deps)
 				currentVal = math.clamp(num, minVal, maxVal)
 				local p2 = math.clamp((currentVal - minVal) / span, 0, 1)
 				fill.Size = UDim2.new(p2, 0, 1, 0)
+				thumb.Position = UDim2.new(p2, 0, 0.5, 0)
 				valLabel.Text = formatVal(currentVal)
 				if not silent and type(callback) == "function" then
 					callback(currentVal)
@@ -3880,18 +5361,20 @@ function Framework.Init(deps)
 		local Colors = Theme.Colors
 		local T = Theme.Track
 		local selected = initialVal or (options and options[1]) or ""
+		local isOpen = false
 
 		local row = Instance.new("Frame")
 		row.Size = UDim2.new(1, 0, 0, M.ddRowH)
 		row.AutomaticSize = Enum.AutomaticSize.Y
 		row.BackgroundColor3 = Colors.RowNormal
+		row.BackgroundTransparency = 1
 		row.BorderSizePixel = 0
 		row.ClipsDescendants = true
 		row.Parent = parent
 
 		local rl = Instance.new("UIListLayout")
 		rl.SortOrder = Enum.SortOrder.LayoutOrder
-		rl.Padding = UDim.new(0, M.navListPad)
+		rl.Padding = UDim.new(0, 2)
 		rl.Parent = row
 
 		local header = Instance.new("Frame")
@@ -3920,6 +5403,7 @@ function Framework.Init(deps)
 		tl.TextColor3 = Colors.TextWhite
 		tl.TextSize = M.ddTitleF
 		tl.TextXAlignment = Enum.TextXAlignment.Left
+		tl.TextTruncate = Enum.TextTruncate.AtEnd
 		tl.Parent = tf
 
 		local dl = Instance.new("TextLabel")
@@ -3932,24 +5416,46 @@ function Framework.Init(deps)
 		dl.TextColor3 = Colors.TextMuted
 		dl.TextSize = M.ddDescF
 		dl.TextXAlignment = Enum.TextXAlignment.Left
+		dl.TextTruncate = Enum.TextTruncate.AtEnd
 		dl.Parent = tf
 
 		local ddBtn = Instance.new("TextButton")
 		ddBtn.Size = UDim2.new(0, M.ddBtnW, 0, M.ddBtnH)
 		ddBtn.Position = UDim2.new(1, M.ddBtnX, 0.5, M.ddBtnY)
 		ddBtn.BackgroundColor3 = Colors.ControlBg
-		ddBtn.Font = Enum.Font.GothamBold
-		ddBtn.Text = tostring(selected) .. "  v"
-		ddBtn.TextColor3 = Colors.PurplePrimary
-		ddBtn.TextSize = M.ddBtnF
+		ddBtn.AutoButtonColor = false
+		ddBtn.Text = ""
 		ddBtn.BorderSizePixel = 0
 		ddBtn.Parent = header
-		makeCorner(ddBtn, 3)
+		makeCorner(ddBtn, 4)
+		local ddStroke = makeStroke(ddBtn, Colors.BorderSubtle, 1)
+
+		local ddValLbl = Instance.new("TextLabel")
+		ddValLbl.Size = UDim2.new(1, -22, 1, 0)
+		ddValLbl.Position = UDim2.new(0, 7, 0, 0)
+		ddValLbl.BackgroundTransparency = 1
+		ddValLbl.Font = Enum.Font.GothamBold
+		ddValLbl.Text = tostring(selected)
+		ddValLbl.TextColor3 = Colors.PurplePrimary
+		ddValLbl.TextSize = M.ddBtnF
+		ddValLbl.TextXAlignment = Enum.TextXAlignment.Left
+		ddValLbl.TextTruncate = Enum.TextTruncate.AtEnd
+		ddValLbl.Parent = ddBtn
+
+		local ddChev = Instance.new("ImageLabel")
+		ddChev.Name = "ChevronIcon"
+		ddChev.Size = UDim2.new(0, 11, 0, 11)
+		ddChev.AnchorPoint = Vector2.new(0.5, 0.5)
+		ddChev.Position = UDim2.new(1, -10, 0.5, 0)
+		ddChev.BackgroundTransparency = 1
+		ddChev.Image = ICONS.chevronDown
+		ddChev.ImageColor3 = Colors.PurplePrimary
+		ddChev.Parent = ddBtn
 
 		local optC = Instance.new("Frame")
 		optC.Size = UDim2.new(1, 0, 0, 0)
-		optC.AutomaticSize = Enum.AutomaticSize.Y
 		optC.BackgroundTransparency = 1
+		optC.ClipsDescendants = true
 		optC.Visible = false
 		optC.Parent = row
 
@@ -3961,6 +5467,7 @@ function Framework.Init(deps)
 
 		local ol = Instance.new("UIListLayout")
 		ol.SortOrder = Enum.SortOrder.LayoutOrder
+		ol.Padding = UDim.new(0, 2)
 		ol.Parent = optC
 
 		T(row, "Size", "ddRowSize")
@@ -3974,16 +5481,65 @@ function Framework.Init(deps)
 		T(dl, "TextSize", "ddDescF")
 		T(ddBtn, "Size", "ddBtnSize")
 		T(ddBtn, "Position", "ddBtnPos")
-		T(ddBtn, "TextSize", "ddBtnF")
+		T(ddValLbl, "TextSize", "ddBtnF")
 
 		local optButtons = {}
+		local optCount = 0
+
+		local function setExpanded(openState)
+			isOpen = openState
+			if tweenSvc then
+				tweenSvc:Create(ddChev, TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Rotation = isOpen and 180 or 0 }):Play()
+				tweenSvc:Create(ddStroke, TweenInfo.new(0.18), { Color = isOpen and Colors.ChristmasGold or Colors.BorderSubtle }):Play()
+				if isOpen then
+					local curM = Theme.M
+					local targetH = math.max(8, optCount * (curM.ddOptH + 2) + curM.ddOptPadBot)
+					optC.AutomaticSize = Enum.AutomaticSize.None
+					optC.Size = UDim2.new(1, 0, 0, 0)
+					optC.Visible = true
+					local tw = tweenSvc:Create(
+						optC,
+						TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+						{ Size = UDim2.new(1, 0, 0, targetH) }
+					)
+					tw:Play()
+					tw.Completed:Once(function()
+						if isOpen and optC and optC.Parent then
+							optC.AutomaticSize = Enum.AutomaticSize.Y
+						end
+					end)
+				else
+					local curH = optC.AbsoluteSize.Y
+					optC.AutomaticSize = Enum.AutomaticSize.None
+					optC.Size = UDim2.new(1, 0, 0, curH)
+					local tw = tweenSvc:Create(
+						optC,
+						TweenInfo.new(0.19, Enum.EasingStyle.Quint, Enum.EasingDirection.In),
+						{ Size = UDim2.new(1, 0, 0, 0) }
+					)
+					tw:Play()
+					tw.Completed:Once(function()
+						if not isOpen and optC and optC.Parent then
+							optC.Visible = false
+						end
+					end)
+				end
+			else
+				ddChev.Rotation = isOpen and 180 or 0
+				optC.AutomaticSize = Enum.AutomaticSize.Y
+				optC.Visible = isOpen
+			end
+		end
 
 		local function refreshOptVisuals()
 			for optKey, btnObj in pairs(optButtons) do
 				local isSel = (optKey == selected)
 				btnObj.BackgroundColor3 = isSel and Colors.DropdownSelected or Colors.InputBg
 				btnObj.TextColor3 = isSel and Colors.PurplePrimary or Colors.TextWhite
-				btnObj.Text = (isSel and "> " or "   ") .. tostring(optKey)
+				local chk = btnObj:FindFirstChild("SelCheck")
+				if chk then
+					chk.Visible = isSel
+				end
 			end
 		end
 
@@ -3994,43 +5550,61 @@ function Framework.Init(deps)
 				end
 			end
 			table.clear(optButtons)
+			optCount = 0
 			for _, opt in ipairs(opts or {}) do
+				optCount = optCount + 1
 				local curM = Theme.M
+				local isSel = (opt == selected)
 				local ob = Instance.new("TextButton")
 				ob.Size = UDim2.new(1, 0, 0, curM.ddOptH)
-				ob.BackgroundColor3 = (opt == selected) and Colors.DropdownSelected or Colors.InputBg
+				ob.BackgroundColor3 = isSel and Colors.DropdownSelected or Colors.InputBg
+				ob.AutoButtonColor = false
 				ob.Font = Enum.Font.Gotham
-				ob.Text = (opt == selected and "> " or "   ") .. tostring(opt)
-				ob.TextColor3 = (opt == selected) and Colors.PurplePrimary or Colors.TextWhite
+				ob.Text = tostring(opt)
+				ob.TextColor3 = isSel and Colors.PurplePrimary or Colors.TextWhite
 				ob.TextSize = curM.ddOptF
 				ob.TextXAlignment = Enum.TextXAlignment.Left
 				ob.BorderSizePixel = 0
 				ob.Parent = optC
-				makeCorner(ob, 3)
+				makeCorner(ob, 4)
 
 				local obPad = Instance.new("UIPadding")
-				obPad.PaddingLeft = UDim.new(0, curM.ddOptPadL)
+				obPad.PaddingLeft = UDim.new(0, 22)
 				obPad.Parent = ob
+
+				local chk = Instance.new("ImageLabel")
+				chk.Name = "SelCheck"
+				chk.Size = UDim2.new(0, 10, 0, 10)
+				chk.AnchorPoint = Vector2.new(0, 0.5)
+				chk.Position = UDim2.new(0, -15, 0.5, 0)
+				chk.BackgroundTransparency = 1
+				chk.Image = ICONS.check
+				chk.ImageColor3 = Colors.ChristmasGold
+				chk.Visible = isSel
+				chk.Parent = ob
 
 				T(ob, "Size", "ddOptSize")
 				T(ob, "TextSize", "ddOptF")
 				optButtons[opt] = ob
 
-				trackConn(janitor, ob.MouseEnter:Connect(function()
-					if opt ~= selected and tweenSvc then
-						tweenSvc:Create(ob, TweenInfo.new(0.15), { BackgroundColor3 = Colors.RowHover }):Play()
-					end
-				end))
-				trackConn(janitor, ob.MouseLeave:Connect(function()
-					if opt ~= selected and tweenSvc then
-						tweenSvc:Create(ob, TweenInfo.new(0.15), { BackgroundColor3 = Colors.InputBg }):Play()
-					end
-				end))
+				if allowHover then
+					trackConn(janitor, ob.MouseEnter:Connect(function()
+						if opt ~= selected and tweenSvc then
+							tweenSvc:Create(ob, TweenInfo.new(0.14), { BackgroundColor3 = Colors.RowHover }):Play()
+						end
+					end))
+					trackConn(janitor, ob.MouseLeave:Connect(function()
+						if opt ~= selected and tweenSvc then
+							tweenSvc:Create(ob, TweenInfo.new(0.14), { BackgroundColor3 = Colors.InputBg }):Play()
+						end
+					end))
+				end
 				trackConn(janitor, ob.MouseButton1Click:Connect(function()
 					selected = opt
-					optC.Visible = false
-					ddBtn.Text = tostring(opt) .. "  v"
+					ddValLbl.Text = tostring(opt)
 					refreshOptVisuals()
+					spawnSparkles(ddBtn, 6, nil, false)
+					setExpanded(false)
 					if type(callback) == "function" then
 						callback(opt)
 					end
@@ -4041,19 +5615,21 @@ function Framework.Init(deps)
 		populate(options)
 
 		trackConn(janitor, ddBtn.MouseButton1Click:Connect(function()
-			optC.Visible = not optC.Visible
-			ddBtn.Text = tostring(selected) .. (optC.Visible and "  ^" or "  v")
+			setExpanded(not isOpen)
 		end))
-		trackConn(janitor, header.MouseEnter:Connect(function()
-			if tweenSvc then
-				tweenSvc:Create(row, TweenInfo.new(0.15), { BackgroundColor3 = Colors.RowHover }):Play()
-			end
-		end))
-		trackConn(janitor, header.MouseLeave:Connect(function()
-			if tweenSvc then
-				tweenSvc:Create(row, TweenInfo.new(0.15), { BackgroundColor3 = Colors.RowNormal }):Play()
-			end
-		end))
+		if allowHover then
+			trackConn(janitor, header.MouseEnter:Connect(function()
+				if tweenSvc then
+					row.BackgroundColor3 = Colors.RowHover
+					tweenSvc:Create(row, TweenInfo.new(0.15), { BackgroundTransparency = 0.25 }):Play()
+				end
+			end))
+			trackConn(janitor, header.MouseLeave:Connect(function()
+				if tweenSvc then
+					tweenSvc:Create(row, TweenInfo.new(0.15), { BackgroundTransparency = 1 }):Play()
+				end
+			end))
+		end
 
 		if indexSearch ~= false then
 			table.insert(rowSearchIndex, {
@@ -4066,7 +5642,7 @@ function Framework.Init(deps)
 			frame = row,
 			Set = function(opt, silent)
 				selected = opt
-				ddBtn.Text = tostring(opt) .. (optC.Visible and "  ^" or "  v")
+				ddValLbl.Text = tostring(opt)
 				refreshOptVisuals()
 				if not silent and type(callback) == "function" then
 					callback(opt)
@@ -4110,36 +5686,52 @@ function Framework.Init(deps)
 		btn.Size = UDim2.new(0, M.btnW, 0, M.btnH)
 		btn.Position = UDim2.new(1, M.btnX, 0.5, M.btnY)
 		btn.BackgroundColor3 = Colors.ControlBg
+		btn.AutoButtonColor = false
 		btn.Font = Enum.Font.GothamBold
 		btn.Text = btnText or "执行"
 		btn.TextColor3 = Colors.PurplePrimary
 		btn.TextSize = M.btnF
 		btn.BorderSizePixel = 0
+		btn.ClipsDescendants = true
 		btn.Parent = row
 		T(btn, "Size", "btnSize")
 		T(btn, "Position", "btnPos")
 		T(btn, "TextSize", "btnF")
-		makeCorner(btn, 3)
+		makeCorner(btn, 4)
+		local btnStroke = makeStroke(btn, Colors.BorderSubtle, 1)
+		local btnScale = Instance.new("UIScale")
+		btnScale.Scale = 1
+		btnScale.Parent = btn
 
-		trackConn(janitor, btn.MouseEnter:Connect(function()
-			if tweenSvc then
-				tweenSvc:Create(
-					btn,
-					TweenInfo.new(0.15),
-					{ BackgroundColor3 = Colors.PurpleDark, TextColor3 = Colors.TextWhite }
-				):Play()
-			end
-		end))
-		trackConn(janitor, btn.MouseLeave:Connect(function()
-			if tweenSvc then
-				tweenSvc:Create(
-					btn,
-					TweenInfo.new(0.15),
-					{ BackgroundColor3 = Colors.ControlBg, TextColor3 = Colors.PurplePrimary }
-				):Play()
-			end
-		end))
+		if allowHover then
+			trackConn(janitor, btn.MouseEnter:Connect(function()
+				if tweenSvc then
+					tweenSvc:Create(
+						btn,
+						TweenInfo.new(0.15),
+						{ BackgroundColor3 = Colors.PurpleDark, TextColor3 = Colors.TextWhite }
+					):Play()
+					tweenSvc:Create(btnStroke, TweenInfo.new(0.15), { Color = Colors.ChristmasGold }):Play()
+				end
+			end))
+			trackConn(janitor, btn.MouseLeave:Connect(function()
+				if tweenSvc then
+					tweenSvc:Create(
+						btn,
+						TweenInfo.new(0.15),
+						{ BackgroundColor3 = Colors.ControlBg, TextColor3 = Colors.PurplePrimary }
+					):Play()
+					tweenSvc:Create(btnStroke, TweenInfo.new(0.15), { Color = Colors.BorderSubtle }):Play()
+				end
+			end))
+		end
 		trackConn(janitor, btn.MouseButton1Click:Connect(function()
+			if tweenSvc then
+				btnScale.Scale = 0.90
+				tweenSvc:Create(btnScale, TweenInfo.new(0.26, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+				playSheenSweep(btn, tweenSvc, Color3.fromRGB(255, 240, 192), 0.38, 0.42)
+			end
+			spawnSparkles(btn, 7, nil, true, Colors.ChristmasGold)
 			if type(callback) == "function" then
 				pcall(callback)
 			end
@@ -4199,10 +5791,18 @@ function Framework.Init(deps)
 		tb.ClearTextOnFocus = false
 		tb.BorderSizePixel = 0
 		tb.Parent = row
-		makeCorner(tb, 3)
-		makeStroke(tb, Colors.BorderSubtle, 1)
+		makeCorner(tb, 4)
+		local tbStroke = makeStroke(tb, Colors.BorderSubtle, 1)
 
+		trackConn(janitor, tb.Focused:Connect(function()
+			if tweenSvc then
+				tweenSvc:Create(tbStroke, TweenInfo.new(0.16), { Color = Colors.ChristmasGold }):Play()
+			end
+		end))
 		trackConn(janitor, tb.FocusLost:Connect(function()
+			if tweenSvc then
+				tweenSvc:Create(tbStroke, TweenInfo.new(0.16), { Color = Colors.BorderSubtle }):Play()
+			end
 			if type(callback) == "function" then
 				pcall(callback, tb.Text)
 			end
@@ -4237,42 +5837,150 @@ end)
 
 __def("ui/Theme", function(__req)
 -- [module: src/ui/Theme.luau]
--- UI/Theme: Exact color palette and Phone/PC responsive metrics M
+-- UI/Theme: Christmas V1 Deluxe Palette, Offline Glow Asset & Phone/PC Responsive Metrics M
 
 local Theme = {}
 
+local ART_B64 = {
+	glow = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAE+ElEQVR42u1Zi27bMAy05TTu1jTd/3/l0qVN68T2EMAGCOKOoiQ76R4DDla8OvGdjqREhXEcq38ZofrH/91LgJrgrxSAEfXcq/9UAWoDYYL3/qpihDsT995bTYiwMvEArjMaMg7k2VWECCsQR2QlycY5DoYoiwkRCslXEbtLYldsxHWj7m/U3zTEGSx53lSAFNKMPAMSIUWM1QWwiKMZv+JBXCW2E/R9+YzliFAqQliAfO0grwlf0ZLxFojBRKhLRQgL235jEG/F1YL8WyTEZslwCAuQRzHOiD86wYRAOaJIhLBwwtNWbwHxbwLfJ8h7WogWhMZiiTE4S538HMjsW+Q14ScCLYglwsYQweKQ7YCgxo0hACMvye7I+CkiAhKgAe9X7IDaWfLY7FvEn8X1Wd1jQlguCLmhkJMEmfVnAWSsS8tLwlfsFZ6VIDok5u9F1QG5oCgJWpub+Yd0yZPW17O/M4gzIXbEBTIU5DsEIoIpSEiceSv56biX5HeK/MuEHxPmz1KEHRBB5gNPMqxzkiDaaARj0SNj/9E5+y8EHhc8qlywieSCyhIjJK4B2HJ3G3EAm3001i5gDtgay+S6xAGeTQ9a62+JAEiEPQiBPSGPBNiSvULyJilE7F85lr+6/MUqwB4QlvdilaAFIWAtiy1uWQ5ojDzQOlyQUgYt+6PZb0odwLo9wZEHYiLoqsDwpJ7xkPesBuucHFCBalA7c0FLFkWevYBe/LTO2K9B9q9SHVBH+n6pzQ8khmc3yDZBniYJm3mzDNYFvf4msjzeOpshraM7FCPtif3aqgKWIKltcKsR+kDGrEFa0ianvIIz/llvwAoRJIr3XICRDcZ5oieMv8zp8Jc/Hh/VVY/nz6MaXzFMkGOJfoI11tDfi367Iu86kveHAliENVFJeCREL+KqcSZjCfkdTBT0TpWXV4gQZqT1bPcCM6EZncCnE/IZ+V0X9VuDIcIY4URDgNknRpoRn0l9TDgJvE+Q9+a/02JoITxiRF1tJcERXAcggibPSL8LvBG8K1GQGEgEFBbR+PcmQR1r1uxr8idBeL4eI3hTz5yICMwF6J3dSdCKfTnrQyL5mfgvgVcF+X9H5QqPCEMkL1TeKjCCuGHxfwHxri2vyV/JHoAAByXEUYWFFKFTIsTyAOOW5YBY7Fuzrwn/nHAAbrBcEMsF2Q7wiIDi37K/Jn8Q5NEYicDCIJYHTPJWGRxB9rccMFvyQ5U4ZH8pgsarEQayTHZGHtAuqCwxUhwwGDngHHGA5QJr9i0HnI0cMJQ4oIqs/OYfuhhVwOMCBmv2WRW4qHdzrwq9u0GWB9Dq78NRCbxlEC2KrOWxe+ZzqoCVC9Dy9wSqgRTiqAjrzI9mvwMVgMX+IlUgZTV4NhZETAg0RkmPLYW9q8CqpAzqz7Fk2EVE8OwFGPnOmfwqxy432QGxitA7doIpu0GLfO/I/Is4wCNCD5ofOhw6IISFT/WsnvXY8neRJJjjhIvRG/h0NkUQ8TPoFA2l5HOaorF2mLdJ0ilrx7pAVvNjyCWf2xX2lEYkghbjTAifQZ+wN5qm2eRL2uIpibF3NEhZI7RfMuEtfS4wZoihRejB50sG6TGXROnBSGqb3HsuUNoGv5kAns0TE6Un44E8uyjxtY7GPGcIOfcWJ7722WCqEDcnfsvDUStxxe6Na7/cvU6Hx3uQ/X88Dv79BmoysgwpFmy/AAAAAElFTkSuQmCC",
+}
+
+local artAssetCache = {}
+
+local function decodeBase64(data)
+	if type(crypt) == "table" and type(crypt.base64decode) == "function" then
+		local ok, res = pcall(crypt.base64decode, data)
+		if ok and type(res) == "string" and #res > 0 then
+			return res
+		end
+	end
+	if type(base64_decode) == "function" then
+		local ok, res = pcall(base64_decode, data)
+		if ok and type(res) == "string" and #res > 0 then
+			return res
+		end
+	end
+	if type(base64) == "table" and type(base64.decode) == "function" then
+		local ok, res = pcall(base64.decode, data)
+		if ok and type(res) == "string" and #res > 0 then
+			return res
+		end
+	end
+	local b = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	local map = {}
+	for i = 1, #b do
+		map[string.byte(b, i)] = i - 1
+	end
+	local out = {}
+	local n = #data
+	local i = 1
+	while i <= n do
+		local c1 = map[string.byte(data, i)] or 0
+		local c2 = map[string.byte(data, i + 1)] or 0
+		local b3 = string.byte(data, i + 2)
+		local b4 = string.byte(data, i + 3)
+		local c3 = b3 and map[b3] or nil
+		local c4 = b4 and map[b4] or nil
+		local triple = c1 * 262144 + c2 * 4096 + (c3 or 0) * 64 + (c4 or 0)
+		out[#out + 1] = string.char(math.floor(triple / 65536) % 256)
+		if c3 then
+			out[#out + 1] = string.char(math.floor(triple / 256) % 256)
+		end
+		if c4 then
+			out[#out + 1] = string.char(triple % 256)
+		end
+		i = i + 4
+	end
+	return table.concat(out)
+end
+
+function Theme.GetArt(key)
+	if artAssetCache[key] ~= nil then
+		return artAssetCache[key]
+	end
+	local b64 = ART_B64[key]
+	if type(b64) ~= "string" or #b64 < 32 then
+		artAssetCache[key] = ""
+		return ""
+	end
+	local getAsset = (type(getcustomasset) == "function" and getcustomasset)
+		or (type(getsynasset) == "function" and getsynasset)
+	if not getAsset or type(writefile) ~= "function" then
+		artAssetCache[key] = ""
+		return ""
+	end
+	local fname = "HW_XmasGlow_v1fx_" .. tostring(key) .. ".png"
+	local okAsset, uri = pcall(function()
+		local needWrite = true
+		if type(isfile) == "function" and isfile(fname) and type(readfile) == "function" then
+			local okR, existing = pcall(readfile, fname)
+			if okR and type(existing) == "string" and #existing > 300 then
+				needWrite = false
+			end
+		end
+		if needWrite then
+			local raw = decodeBase64(b64)
+			if type(raw) == "string" and #raw > 100 then
+				writefile(fname, raw)
+			end
+		end
+		return getAsset(fname)
+	end)
+	if okAsset and type(uri) == "string" and uri ~= "" then
+		artAssetCache[key] = uri
+		return uri
+	end
+	artAssetCache[key] = ""
+	return ""
+end
+
 Theme.Colors = {
-	Background = Color3.fromRGB(15, 12, 22),
-	SidebarBg = Color3.fromRGB(11, 9, 17),
-	BorderPurple = Color3.fromRGB(168, 85, 247),
-	BorderSubtle = Color3.fromRGB(45, 33, 66),
-	Divider = Color3.fromRGB(36, 26, 54),
-	PurplePrimary = Color3.fromRGB(216, 160, 255),
-	PurpleAccent = Color3.fromRGB(168, 85, 247),
-	PurpleMuted = Color3.fromRGB(147, 112, 196),
-	PurpleDark = Color3.fromRGB(72, 45, 107),
-	PurpleGlow = Color3.fromRGB(192, 132, 252),
-	RowNormal = Color3.fromRGB(20, 16, 30),
-	RowHover = Color3.fromRGB(30, 22, 46),
-	ControlBg = Color3.fromRGB(28, 20, 44),
-	InputBg = Color3.fromRGB(18, 14, 26),
-	TextWhite = Color3.fromRGB(245, 243, 255),
-	TextSubtle = Color3.fromRGB(168, 150, 200),
-	TextMuted = Color3.fromRGB(110, 95, 138),
-	AccentGreen = Color3.fromRGB(52, 211, 153),
-	AccentRed = Color3.fromRGB(248, 113, 113),
-	AccentOrange = Color3.fromRGB(251, 146, 60),
-	AccentYellow = Color3.fromRGB(250, 204, 21),
-	AccentBlue = Color3.fromRGB(96, 165, 250),
-	DropdownSelected = Color3.fromRGB(36, 26, 56),
+	Background = Color3.fromRGB(13, 22, 18),
+	SidebarBg = Color3.fromRGB(9, 16, 13),
+	BorderPurple = Color3.fromRGB(232, 186, 82),
+	BorderSubtle = Color3.fromRGB(48, 70, 58),
+	Divider = Color3.fromRGB(72, 40, 44),
+	PurplePrimary = Color3.fromRGB(255, 214, 112),
+	PurpleAccent = Color3.fromRGB(214, 46, 58),
+	PurpleMuted = Color3.fromRGB(210, 174, 118),
+	PurpleDark = Color3.fromRGB(118, 24, 34),
+	PurpleGlow = Color3.fromRGB(255, 228, 146),
+	RowNormal = Color3.fromRGB(18, 30, 24),
+	RowHover = Color3.fromRGB(32, 46, 38),
+	ControlBg = Color3.fromRGB(28, 43, 35),
+	InputBg = Color3.fromRGB(12, 20, 16),
+	TextWhite = Color3.fromRGB(246, 250, 248),
+	TextSubtle = Color3.fromRGB(188, 208, 198),
+	TextMuted = Color3.fromRGB(124, 148, 136),
+	AccentGreen = Color3.fromRGB(46, 204, 128),
+	AccentRed = Color3.fromRGB(242, 82, 92),
+	AccentOrange = Color3.fromRGB(248, 152, 64),
+	AccentYellow = Color3.fromRGB(255, 216, 84),
+	AccentBlue = Color3.fromRGB(118, 198, 255),
+	DropdownSelected = Color3.fromRGB(88, 22, 32),
+	ChristmasRed = Color3.fromRGB(214, 46, 58),
+	ChristmasRedDeep = Color3.fromRGB(132, 22, 34),
+	ChristmasGold = Color3.fromRGB(255, 214, 112),
+	ChristmasPine = Color3.fromRGB(34, 126, 78),
+	ChristmasPineDark = Color3.fromRGB(16, 52, 34),
+	SnowWhite = Color3.fromRGB(245, 250, 255),
 }
 
 Theme.M = {}
 local tracked = {}
 
 local function applyScalarMetrics(M, pc)
-	M.winSize = UDim2.new(0, pc and 700 or 480, 0, pc and 480 or 360)
-	M.winPos = UDim2.new(0.5, pc and -350 or -240, 0.5, pc and -240 or -180)
+	local cam = workspace and workspace.CurrentCamera
+	local vp = (cam and cam.ViewportSize) or Vector2.new(960, 540)
+	if pc then
+		local w = math.min(700, math.max(520, math.floor(vp.X - 24)))
+		local h = math.min(480, math.max(300, math.floor(vp.Y - 20)))
+		M.winSize = UDim2.new(0, w, 0, h)
+		M.winPos = UDim2.new(0.5, -math.floor(w / 2), 0.5, -math.floor(h / 2))
+	else
+		M.winSize = UDim2.new(0, 480, 0, 360)
+		M.winPos = UDim2.new(0.5, -240, 0.5, -180)
+	end
 
 	M.titleBarH = pc and 38 or 30
 	M.brandW = pc and 150 or 110
@@ -4345,8 +6053,8 @@ local function applyControlMetrics(M, pc)
 	M.tglH = pc and 20 or 16
 	M.tglY = pc and -10 or -8
 	M.knobS = pc and 14 or 12
-	M.knobOn = UDim2.new(1, pc and -17 or -14, 0.5, pc and -7 or -6)
-	M.knobOff = UDim2.new(0, pc and 3 or 2, 0.5, pc and -7 or -6)
+	M.knobOn = UDim2.new(1, pc and -17 or -14, 0.5, 0)
+	M.knobOff = UDim2.new(0, pc and 3 or 2, 0.5, 0)
 
 	M.sldCW = pc and 180 or 140
 	M.sldCH = pc and 24 or 20
@@ -4387,25 +6095,25 @@ local function applyControlMetrics(M, pc)
 	M.infoValW = pc and 140 or 110
 	M.infoValF = pc and 11 or 9
 
-	M.notifCW = pc and 300 or 240
-	M.notifCX = pc and -315 or -250
-	M.notifCY = pc and 20 or 15
-	M.notifHOFF = pc and -40 or -30
+	M.notifCW = pc and 272 or 218
+	M.notifCX = pc and -286 or -228
+	M.notifCY = pc and 18 or 12
+	M.notifHOFF = pc and -36 or -24
 	M.notifLPad = pc and 8 or 6
-	M.notifCH = pc and 60 or 48
-	M.notifCardH = pc and 60 or 48
-	M.notifTitleH = pc and 20 or 16
-	M.notifTitleY = pc and 6 or 5
-	M.notifTitleF = pc and 13 or 10
+	M.notifCH = pc and 58 or 50
+	M.notifCardH = pc and 58 or 50
+	M.notifTitleH = pc and 18 or 15
+	M.notifTitleY = pc and 8 or 7
+	M.notifTitleF = pc and 12 or 10
 	M.notifTitleX = pc and 10 or 8
 	M.notifTitleP = pc and -20 or -16
-	M.notifMsgH = pc and 26 or 20
-	M.notifMsgY = pc and 26 or 21
-	M.notifMsgF = pc and 11 or 9
+	M.notifMsgH = pc and 22 or 19
+	M.notifMsgY = pc and 27 or 23
+	M.notifMsgF = pc and 10 or 9
 	M.notifMsgX = pc and 10 or 8
 	M.notifMsgP = pc and -20 or -16
 
-	M.fcSize = pc and 44 or 36
+	M.fcSize = pc and 46 or 40
 	M.fcPos = pc and 20 or 12
 	M.fcIconS = pc and 24 or 20
 	M.fcCutS = pc and 20 or 17
@@ -4432,6 +6140,9 @@ local function applyDerivedMetrics(M)
 	M.searchPos = UDim2.new(0, M.searchX, 0, M.searchY)
 	M.navSize = UDim2.new(1, 0, 1, M.navH)
 	M.navPos = UDim2.new(0, 0, 0, M.navY)
+	M.navListPadUDim = UDim.new(0, M.navListPad)
+	M.navPadTopUDim = UDim.new(0, M.navPadTop)
+	M.navPadLRUDim = UDim.new(0, M.navPadLR)
 	M.contentSize = UDim2.new(1, M.contentW, 1, 0)
 	M.contentPos = UDim2.new(0, M.contentX, 0, 0)
 
@@ -4457,6 +6168,7 @@ local function applyDerivedMetrics(M)
 	M.sldCSize = UDim2.new(0, M.sldCW, 0, M.sldCH)
 	M.sldCPos = UDim2.new(1, M.sldCX, 0.5, M.sldCY)
 	M.sldValSize = UDim2.new(0, M.sldValW, 1, 0)
+	M.sldValPos = UDim2.new(1, -M.sldValW, 0, 0)
 	M.sldTSize = UDim2.new(1, M.sldTW, 0, M.sldTH)
 	M.sldTPos = UDim2.new(0, 0, 0.5, M.sldTY)
 
@@ -4478,7 +6190,7 @@ local function applyDerivedMetrics(M)
 	M.infoValPos = UDim2.new(1, -M.infoValW, 0, 0)
 
 	M.navBtnSize = UDim2.new(1, 0, 0, M.navBtnH)
-	M.pillSize = UDim2.new(0, 2, 0, M.pillH)
+	M.pillSize = UDim2.new(0, 2.5, 0, M.pillH)
 	M.pillPos = UDim2.new(0, M.pillX, 0.5, M.pillY)
 end
 
@@ -5218,11 +6930,11 @@ function BarSkinFeature.Init(ctx)
 				local on = (key == tostring(BarSkin.Pick)) or (key == "all" and BarSkin.Pick == "all")
 				local stroke = cell:FindFirstChildOfClass("UIStroke")
 				if stroke then
-					stroke.Color = on and Color3.fromRGB(178, 120, 255) or Color3.fromRGB(70, 70, 96)
+					stroke.Color = on and Colors.BorderPurple or Colors.BorderSubtle
 					stroke.Thickness = on and 2.5 or 1
 				end
 				pcall(function()
-					cell.BackgroundColor3 = on and Color3.fromRGB(58, 40, 92) or Colors.ControlBg
+					cell.BackgroundColor3 = on and Colors.PurpleDark or Colors.ControlBg
 				end)
 			end
 		end
@@ -5242,7 +6954,7 @@ function BarSkinFeature.Init(ctx)
 			c1.CornerRadius = UDim.new(0, 5)
 			c1.Parent = cell
 			local st = Instance.new("UIStroke")
-			st.Color = Color3.fromRGB(70, 70, 96)
+			st.Color = Colors.BorderSubtle
 			st.Thickness = 1
 			st.Parent = cell
 
@@ -5457,15 +7169,19 @@ local BossAndMinigames = {
 }
 
 local DEFAULT_COLORS = {
-	PurplePrimary = Color3.fromRGB(216, 160, 255),
-	TextMuted = Color3.fromRGB(110, 95, 138),
-	AccentGreen = Color3.fromRGB(52, 211, 153),
-	AccentYellow = Color3.fromRGB(250, 204, 21),
+	PurplePrimary = Color3.fromRGB(255, 214, 112),
+	TextMuted = Color3.fromRGB(124, 148, 136),
+	AccentGreen = Color3.fromRGB(46, 204, 128),
+	AccentYellow = Color3.fromRGB(255, 216, 84),
 }
 
 local BOSS_DIFFICULTY_MAP = {
 	["简单"] = "Normal",
 	["困难"] = "Hard",
+	["噩梦"] = "Nightmare",
+	["Normal"] = "Normal",
+	["Hard"] = "Hard",
+	["Nightmare"] = "Nightmare",
 }
 
 local TICKET_OPTION_MAP = {
@@ -5552,6 +7268,7 @@ end
 
 local function createBossSimStage(deps: any)
 	local Services = deps.Services
+	local Config = deps.Config
 	local TweenService = deps.TweenService
 	local RunService = deps.RunService
 
@@ -5588,6 +7305,9 @@ local function createBossSimStage(deps: any)
 	end
 
 	local function flashGlow(color: any, duration: number)
+		if Config and Config.Get("DisableBossClickVFX") == true then
+			return
+		end
 		local pg = Services.GetPlayerGui()
 		local impact = pg and pg:FindFirstChild("Impact")
 		local glow = impact and impact:FindFirstChild("Glow")
@@ -5667,6 +7387,9 @@ local function createBossSimStage(deps: any)
 	end
 
 	local function shakeFishing(fishingRef: any, intensity: number?, dur: number?)
+		if Config and Config.Get("DisableBossClickVFX") == true then
+			return
+		end
 		if not (fishingRef and fishingRef.Parent and RunService) then
 			return
 		end
@@ -5953,7 +7676,7 @@ local function createEnzoSimulator(deps: any)
 		return false
 	end
 
-	local function start(seconds: number?)
+	local function start(seconds: number?, bossMode: string?)
 		if busy then
 			if finishFn then
 				finishFn("手动结束")
@@ -5964,9 +7687,12 @@ local function createEnzoSimulator(deps: any)
 			pcall(stopOther, "切换模拟")
 		end
 
+		local isLongDiaohai = (bossMode == "Long Diaohai" or bossMode == "龙钓海")
+		local cnBossLabel = isLongDiaohai and "龙钓海" or "恩佐"
+
 		local fishing, bossBar, hitBox, barObj, badBox, expTpl, specTpl, mobileBtn = resolveEnzoUI()
 		if not (fishing and bossBar and hitBox and barObj) then
-			UI.ShowNotification("测试恩佐", "找不到 BossFightBar，进一次 Boss 战之后再试。", "WARN", 4)
+			UI.ShowNotification("测试" .. cnBossLabel, "找不到 BossFightBar，进一次 Boss 战之后再试。", "WARN", 4)
 			return
 		end
 
@@ -5976,7 +7702,7 @@ local function createEnzoSimulator(deps: any)
 			Config.Set("AutoEnzoMinigame", true, true)
 		end
 		local dur = seconds or 20
-		local barSpeed = 1.32
+		local barSpeed = isLongDiaohai and 1.45 or 1.32
 		local hitboxW = 0.105
 		local minGap = 0.25
 		local badLife = 2.0
@@ -5984,7 +7710,8 @@ local function createEnzoSimulator(deps: any)
 		local playerMaxHp = 100
 		local bossHp = bossMaxHp
 		local playerHp = playerMaxHp
-		local bossDisplayName = "Enzo"
+		local bossDisplayName = isLongDiaohai and "Long Diaohai" or "Enzo"
+		local useBadBox = isLongDiaohai and (badBox ~= nil)
 
 		local barW = (barObj.Size and barObj.Size.X.Scale) or 0.0175
 		if barW <= 0 or barW >= 0.5 then
@@ -6130,7 +7857,7 @@ local function createEnzoSimulator(deps: any)
 		end
 
 		local function spawnExp(xScale: number, col: any)
-			if not expTpl then
+			if Config.Get("DisableBossClickVFX") == true or not expTpl then
 				return
 			end
 			pcall(function()
@@ -6177,7 +7904,7 @@ local function createEnzoSimulator(deps: any)
 		end
 
 		local function spawnSpecs(xScale: number, dir: number, col: any)
-			if not specTpl then
+			if Config.Get("DisableBossClickVFX") == true or not specTpl then
 				return
 			end
 			for _ = 1, math.random(3, 5) do
@@ -6270,7 +7997,7 @@ local function createEnzoSimulator(deps: any)
 			stat.bossHp = bossHp
 			stat.playerHp = playerHp
 			stat.result = reason or "done"
-			local title = (reason == "胜利") and "恩佐 · 胜利" or ((reason == "失败") and "恩佐 · 战败" or "恩佐模拟结束")
+			local title = (reason == "胜利") and (cnBossLabel .. " · 胜利") or ((reason == "失败") and (cnBossLabel .. " · 战败") or (cnBossLabel .. "模拟结束"))
 			UI.ShowNotification(
 				title,
 				string.format("命中 %d / %d（误触红区 %d）| 最高连击 %d", stat.hits, stat.clicks, stat.badHits, stat.maxCombo),
@@ -6370,15 +8097,18 @@ local function createEnzoSimulator(deps: any)
 		hitBox.Visible = true
 		barObj.Visible = true
 		newHitbox(startAt)
-		if badBox then
+		if useBadBox and badBox then
 			newBadHitbox()
 			badVisible = true
 			badBox.Visible = true
 			badNextAt = startAt + badLife
+		elseif badBox then
+			badVisible = false
+			badBox.Visible = false
 		end
 		stage.UpdateHud(bossDisplayName, bossHp, bossMaxHp, playerHp, playerMaxHp, dur)
 		stage.FlashGlow(SIM_WHITE_COLOR, 0.6)
-		UI.ShowNotification("恩佐模拟", "已开始，再次点击可随时结束", "INFO", 2)
+		UI.ShowNotification(cnBossLabel .. "模拟", "已开始，再次点击可随时结束", "INFO", 2)
 
 		if RunService then
 			table.insert(conns, RunService.RenderStepped:Connect(function(dt: number)
@@ -6400,7 +8130,7 @@ local function createEnzoSimulator(deps: any)
 				pcall(function()
 					barObj.Position = UDim2.new(cur - barW * 0.5 + barW * anchorX, 0, barObj.Position.Y.Scale, barObj.Position.Y.Offset)
 				end)
-				if badBox and now >= badNextAt then
+				if useBadBox and badBox and now >= badNextAt then
 					if badVisible then
 						badVisible = false
 						badBox.Visible = false
@@ -6568,6 +8298,9 @@ local function createOctoSimulator(deps: any)
 		genv.HW_OctoStat = stat
 
 		local function spawnExpFx(lane: string)
+			if Config.Get("DisableBossClickVFX") == true then
+				return
+			end
 			local prog = laneFrames[lane]
 			local expTpl = prog and prog:FindFirstChild("EXP")
 			if not expTpl then
@@ -6945,6 +8678,7 @@ function BossAndMinigames.Init(ctx)
 
 	local simStage = createBossSimStage({
 		Services = Services,
+		Config = Config,
 		TweenService = TweenService,
 		RunService = RunService,
 	})
@@ -7002,6 +8736,291 @@ function BossAndMinigames.Init(ctx)
 		genv.HW_OctoStat = nil
 	end)
 
+	-- ============================================================
+	-- 1.5 BOSS小游戏点击特效移除引擎（涵盖 恩佐/龙钓海 BossFightBar、怒目金刚 UltraMiniGame、无名章鱼 Rhythm 与本地模拟）
+	-- ============================================================
+	local bossClickVfxConns: { any } = {}
+	local bossClickVfxState: {
+		origCircleVis: boolean?,
+		ultraCircle: any,
+		fishingRef: any,
+		fishingRestPos: any,
+		ultraRef: any,
+		ultraRestPos: any,
+		origFishExp: any,
+		origFishSpec: any,
+		origUltraExp: any,
+		origUltraSpec: any,
+	} = {
+		origCircleVis = nil,
+		ultraCircle = nil,
+		fishingRef = nil,
+		fishingRestPos = nil,
+		ultraRef = nil,
+		ultraRestPos = nil,
+		origFishExp = nil,
+		origFishSpec = nil,
+		origUltraExp = nil,
+		origUltraSpec = nil,
+	}
+
+	local function disconnectBossClickVfx()
+		for _, c in ipairs(bossClickVfxConns) do
+			pcall(function()
+				c:Disconnect()
+			end)
+		end
+		table.clear(bossClickVfxConns)
+		if bossClickVfxState.ultraCircle and bossClickVfxState.ultraCircle.Parent and bossClickVfxState.origCircleVis ~= nil then
+			pcall(function()
+				bossClickVfxState.ultraCircle.Visible = bossClickVfxState.origCircleVis
+			end)
+		end
+		bossClickVfxState.origCircleVis = nil
+		bossClickVfxState.ultraCircle = nil
+	end
+
+	local function suppressBossClickVfxNow(pg: any)
+		if not pg then
+			return
+		end
+		local mg = pg:FindFirstChild("MainGui")
+		local fishing = mg and mg:FindFirstChild("Fishing")
+		local fishBar = fishing and fishing:FindFirstChild("BossFightBar")
+		if fishBar then
+			if not (bossClickVfxState.origFishExp and bossClickVfxState.origFishExp.Parent == fishBar) then
+				bossClickVfxState.origFishExp = fishBar:FindFirstChild("EXP")
+			end
+			if not (bossClickVfxState.origFishSpec and bossClickVfxState.origFishSpec.Parent == fishBar) then
+				bossClickVfxState.origFishSpec = fishBar:FindFirstChild("Spec")
+			end
+			for _, ch in ipairs(fishBar:GetChildren()) do
+				if ch ~= bossClickVfxState.origFishExp and ch ~= bossClickVfxState.origFishSpec then
+					if ch.Name == "EXP" or ch.Name == "Spec" or ch.Name == "__HWSimExp" or ch.Name == "__HWSimSpec" or ch.Name == "TrialFX" then
+						pcall(function()
+							if ch:IsA("GuiObject") then
+								ch.Visible = false
+							end
+							ch:Destroy()
+						end)
+					end
+				end
+			end
+		end
+
+		local rhythm = fishing and fishing:FindFirstChild("Rhythm")
+		if rhythm then
+			for _, laneName in ipairs({ "ProgressionA", "ProgressionS", "ProgressionD" }) do
+				local prog = rhythm:FindFirstChild(laneName)
+				if prog then
+					for _, ch in ipairs(prog:GetChildren()) do
+						if ch.Name == "EXP_FX" then
+							pcall(function()
+								if ch:IsA("GuiObject") then
+									ch.Visible = false
+								end
+								ch:Destroy()
+							end)
+						end
+					end
+				end
+			end
+		end
+
+		local ultra = mg and mg:FindFirstChild("UltraMiniGame")
+		local ultraBar = ultra and ultra:FindFirstChild("BossFightBar")
+		if ultraBar then
+			if not (bossClickVfxState.origUltraExp and bossClickVfxState.origUltraExp.Parent == ultraBar) then
+				bossClickVfxState.origUltraExp = ultraBar:FindFirstChild("EXP")
+			end
+			if not (bossClickVfxState.origUltraSpec and bossClickVfxState.origUltraSpec.Parent == ultraBar) then
+				bossClickVfxState.origUltraSpec = ultraBar:FindFirstChild("Spec")
+			end
+			for _, ch in ipairs(ultraBar:GetChildren()) do
+				if ch.Name == "TrialFX" or (ch ~= bossClickVfxState.origUltraExp and ch ~= bossClickVfxState.origUltraSpec and (ch.Name == "EXP" or ch.Name == "Spec")) then
+					pcall(function()
+						if ch:IsA("GuiObject") then
+							ch.Visible = false
+						end
+						ch:Destroy()
+					end)
+				end
+			end
+		end
+
+		local osu = ultra and ultra:FindFirstChild("Osu")
+		if osu then
+			for _, ch in ipairs(osu:GetChildren()) do
+				if ch.Name == "TrialNotify" then
+					pcall(function()
+						if ch:IsA("GuiObject") then
+							ch.Visible = false
+						end
+						ch:Destroy()
+					end)
+				end
+			end
+		end
+
+		local ultraClick = ultra and ultra:FindFirstChild("UltraClick")
+		local ucBtn = ultraClick and ultraClick:FindFirstChild("Button")
+		local ucCircle = ucBtn and ucBtn:FindFirstChild("Circle")
+		if ucCircle and ucCircle:IsA("GuiObject") then
+			if bossClickVfxState.ultraCircle ~= ucCircle then
+				bossClickVfxState.ultraCircle = ucCircle
+				bossClickVfxState.origCircleVis = ucCircle.Visible
+			end
+			ucCircle.Visible = false
+		end
+	end
+
+	local function applyDisableBossClickVFX(enabled: boolean)
+		disconnectBossClickVfx()
+		if not enabled then
+			return
+		end
+		local pg = Services.GetPlayerGui()
+		if not pg then
+			return
+		end
+		suppressBossClickVfxNow(pg)
+
+		local mg = pg:FindFirstChild("MainGui")
+		local fishing = mg and mg:FindFirstChild("Fishing")
+		local fishBar = fishing and fishing:FindFirstChild("BossFightBar")
+		local ultra = mg and mg:FindFirstChild("UltraMiniGame")
+		local ultraBar = ultra and ultra:FindFirstChild("BossFightBar")
+		local osu = ultra and ultra:FindFirstChild("Osu")
+		local rhythm = fishing and fishing:FindFirstChild("Rhythm")
+		local impact = pg:FindFirstChild("Impact")
+		local glow = impact and impact:FindFirstChild("Glow")
+
+		local function bindKillChild(parentObj: any, predicate: (Instance) -> boolean)
+			if not parentObj then
+				return
+			end
+			table.insert(bossClickVfxConns, parentObj.ChildAdded:Connect(function(ch: Instance)
+				if Config.Get("DisableBossClickVFX") ~= true then
+					return
+				end
+				if predicate(ch) then
+					pcall(function()
+						if ch:IsA("GuiObject") then
+							ch.Visible = false
+						end
+					end)
+					task.defer(function()
+						if ch and ch.Parent then
+							pcall(function()
+								ch:Destroy()
+							end)
+						end
+					end)
+				end
+			end))
+		end
+
+		bindKillChild(fishBar, function(ch)
+			if ch == bossClickVfxState.origFishExp or ch == bossClickVfxState.origFishSpec then
+				return false
+			end
+			local n = ch.Name
+			return n == "EXP" or n == "Spec" or n == "__HWSimExp" or n == "__HWSimSpec" or n == "TrialFX"
+		end)
+
+		bindKillChild(ultraBar, function(ch)
+			if ch == bossClickVfxState.origUltraExp or ch == bossClickVfxState.origUltraSpec then
+				return false
+			end
+			local n = ch.Name
+			return n == "TrialFX" or n == "EXP" or n == "Spec"
+		end)
+
+		bindKillChild(osu, function(ch)
+			return ch.Name == "TrialNotify"
+		end)
+
+		if rhythm then
+			for _, laneName in ipairs({ "ProgressionA", "ProgressionS", "ProgressionD" }) do
+				local prog = rhythm:FindFirstChild(laneName)
+				bindKillChild(prog, function(ch)
+					return ch.Name == "EXP_FX"
+				end)
+			end
+		end
+
+		if bossClickVfxState.ultraCircle and bossClickVfxState.ultraCircle:IsA("GuiObject") then
+			local circleRef = bossClickVfxState.ultraCircle
+			table.insert(bossClickVfxConns, circleRef:GetPropertyChangedSignal("Visible"):Connect(function()
+				if Config.Get("DisableBossClickVFX") == true and circleRef.Visible then
+					circleRef.Visible = false
+				end
+			end))
+		end
+
+		if glow and glow:IsA("GuiObject") then
+			local function suppressGlowIfBoss()
+				if Config.Get("DisableBossClickVFX") ~= true or not glow.Visible then
+					return
+				end
+				local inBossMini = (fishBar and fishBar.Visible)
+					or (ultra and ultra.Visible)
+					or (rhythm and rhythm.Visible)
+				if inBossMini then
+					pcall(function()
+						glow.Visible = false
+						if glow:IsA("ImageLabel") then
+							glow.ImageTransparency = 1
+						end
+					end)
+				end
+			end
+			table.insert(bossClickVfxConns, glow:GetPropertyChangedSignal("Visible"):Connect(suppressGlowIfBoss))
+			suppressGlowIfBoss()
+		end
+
+		if fishing and fishing:IsA("GuiObject") then
+			if bossClickVfxState.fishingRef ~= fishing then
+				bossClickVfxState.fishingRef = fishing
+				bossClickVfxState.fishingRestPos = fishing.Position
+			end
+			table.insert(bossClickVfxConns, fishing:GetPropertyChangedSignal("Position"):Connect(function()
+				if Config.Get("DisableBossClickVFX") == true and fishBar and fishBar.Visible and bossClickVfxState.fishingRestPos then
+					if fishing.Position ~= bossClickVfxState.fishingRestPos then
+						fishing.Position = bossClickVfxState.fishingRestPos
+					end
+				end
+			end))
+		end
+
+		if ultra and ultra:IsA("GuiObject") then
+			if bossClickVfxState.ultraRef ~= ultra then
+				bossClickVfxState.ultraRef = ultra
+				bossClickVfxState.ultraRestPos = ultra.Position
+			end
+			table.insert(bossClickVfxConns, ultra:GetPropertyChangedSignal("Position"):Connect(function()
+				if Config.Get("DisableBossClickVFX") == true and ultra.Visible and bossClickVfxState.ultraRestPos then
+					if ultra.Position ~= bossClickVfxState.ultraRestPos then
+						ultra.Position = bossClickVfxState.ultraRestPos
+					end
+				end
+			end))
+		end
+	end
+
+	Janitor:AddCleanup(disconnectBossClickVfx)
+	Janitor:AddCleanup(Config.RegisterSync("DisableBossClickVFX", function(v)
+		pcall(applyDisableBossClickVFX, v == true)
+	end))
+	if Config.Get("DisableBossClickVFX") == true then
+		task.defer(function()
+			pcall(applyDisableBossClickVFX, true)
+		end)
+	end
+
+	-- ============================================================
+	-- 1.6 BOSS页签布局：全局开关 + 目标BOSS选择框 + 按所选BOSS动态显示功能
+	-- ============================================================
 	local allBossHdr = UI.CreateCategoryHeader(tabBoss, "BOSS游戏")
 	allBossHdr.LayoutOrder = 5
 	local allBossCard = UI.CreateCardGroup(tabBoss)
@@ -7044,7 +9063,187 @@ function BossAndMinigames.Init(ctx)
 		end
 	end, nil, "AutoWhiteTigerVajraLoop")
 
-	UI.CreateToggle(allBossCard, "自动使用白虎门票", "可用时自动进白虎跑酷并通关；冷却或无法使用时就在当前岛自动钓鱼", Config.Get("AutoWhiteTigerTicket"), function(v)
+	UI.CreateToggle(allBossCard, "删除BOSS小游戏点击特效", "移除BOSS小游戏点击时的爆炸光效、粒子飞溅、闪屏和界面抖动", Config.Get("DisableBossClickVFX"), function(v)
+		Config.Set("DisableBossClickVFX", v, true)
+		pcall(applyDisableBossClickVFX, v == true)
+	end, nil, "DisableBossClickVFX")
+
+	local TARGET_BOSS_OPTIONS = { "无名章鱼", "恩佐", "龙钓海", "白虎跑酷", "怒目金刚" }
+	local TARGET_BOSS_VALID: { [string]: boolean } = {}
+	for _, opt in ipairs(TARGET_BOSS_OPTIONS) do
+		TARGET_BOSS_VALID[opt] = true
+	end
+
+	local function normalizeTargetBoss(val: any): string
+		local s = tostring(val or "")
+		if s == "恩佐/龙钓海" then
+			return "恩佐"
+		end
+		if TARGET_BOSS_VALID[s] then
+			return s
+		end
+		return "怒目金刚"
+	end
+
+	local initTargetBoss = normalizeTargetBoss(Config.Get("BossTestSelection"))
+	if Config.Get("BossTestSelection") ~= initTargetBoss then
+		Config.Set("BossTestSelection", initTargetBoss, true)
+	end
+
+	local applyTargetBossVisibility: ((string) -> ())? = nil
+
+	local targetBossDropdown = UI.CreateDropdown(allBossCard, "目标BOSS", "选择目标BOSS，下方只显示该BOSS对应的功能", TARGET_BOSS_OPTIONS, initTargetBoss, function(v)
+		local norm = normalizeTargetBoss(v)
+		Config.Set("BossTestSelection", norm, true)
+		if applyTargetBossVisibility then
+			applyTargetBossVisibility(norm)
+		end
+	end, nil, "BossTestSelection")
+
+	UI.CreateButton(allBossCard, "测试BOSS游戏", "本地测试选中的目标BOSS小游戏，不消耗任何东西，自动开启通关，再点退出", "开始测试", function()
+		local sel = normalizeTargetBoss(Config.Get("BossTestSelection"))
+		local function stopOthers(keep: string)
+			if keep ~= "无名章鱼" and type(genv.HW_OctoActive) == "function" and genv.HW_OctoActive() and type(genv.HW_OctoStop) == "function" then
+				pcall(genv.HW_OctoStop, "切换测试")
+			end
+			if keep ~= "恩佐" and keep ~= "龙钓海" and type(genv.HW_EnzoActive) == "function" and genv.HW_EnzoActive() and type(genv.HW_EnzoStop) == "function" then
+				pcall(genv.HW_EnzoStop, "切换测试")
+			end
+			if keep ~= "白虎跑酷" and type(genv.HW_WhiteTigerParkourActive) == "function" and genv.HW_WhiteTigerParkourActive() and type(genv.HW_WhiteTigerParkourStop) == "function" then
+				pcall(genv.HW_WhiteTigerParkourStop)
+			end
+			if keep ~= "怒目金刚" and type(genv.HW_VajraActive) == "function" and genv.HW_VajraActive() and type(genv.HW_VajraStop) == "function" then
+				pcall(genv.HW_VajraStop)
+			end
+		end
+
+		stopOthers(sel)
+		if sel == "无名章鱼" then
+			if type(genv.HW_OctoTest) == "function" then
+				task.spawn(genv.HW_OctoTest)
+			else
+				UI.ShowNotification("测试BOSS游戏", "无名章鱼模块尚未就绪。", "WARN", 3)
+			end
+		elseif sel == "恩佐" then
+			if type(genv.HW_EnzoTest) == "function" then
+				task.spawn(genv.HW_EnzoTest, 12, "Enzo")
+			else
+				UI.ShowNotification("测试BOSS游戏", "恩佐模块尚未就绪。", "WARN", 3)
+			end
+		elseif sel == "龙钓海" then
+			if type(genv.HW_EnzoTest) == "function" then
+				task.spawn(genv.HW_EnzoTest, 12, "Long Diaohai")
+			else
+				UI.ShowNotification("测试BOSS游戏", "龙钓海模块尚未就绪。", "WARN", 3)
+			end
+		elseif sel == "白虎跑酷" then
+			if type(genv.HW_WhiteTigerParkourTest) == "function" then
+				task.spawn(genv.HW_WhiteTigerParkourTest)
+			else
+				UI.ShowNotification("测试BOSS游戏", "白虎跑酷模块尚未就绪。", "WARN", 3)
+			end
+		else
+			if type(genv.HW_VajraTest) == "function" then
+				task.spawn(genv.HW_VajraTest)
+			else
+				UI.ShowNotification("测试BOSS游戏", "怒目金刚模块尚未就绪。", "WARN", 3)
+			end
+		end
+	end)
+
+	-- 动态目标BOSS专属功能区（按所选BOSS只显示有对应功能的控件）
+	local targetBossHdr = UI.CreateCategoryHeader(tabBoss, initTargetBoss .. " · 专属功能")
+	targetBossHdr.LayoutOrder = 10
+	local targetBossCard = UI.CreateCardGroup(tabBoss)
+	targetBossCard.LayoutOrder = 11
+
+	local function getCtrlRow(ctrl: any): any
+		if type(ctrl) == "table" and ctrl.frame then
+			return ctrl.frame
+		end
+		if typeof(ctrl) == "Instance" then
+			return ctrl:IsA("TextButton") and ctrl.Parent or ctrl
+		end
+		return nil
+	end
+
+	local bossFeatureRows: { { boss: string, row: any } } = {}
+	local function registerBossRow(bossKey: string, ctrl: any)
+		local row = getCtrlRow(ctrl)
+		if row then
+			table.insert(bossFeatureRows, { boss = bossKey, row = row })
+		end
+	end
+
+	-- [无名章鱼] 专属功能
+	local warnedSecretEquip = false
+	registerBossRow("无名章鱼", UI.CreateToggle(targetBossCard, "自动刷隐藏Boss", "自动制作无名鱼饵，召唤并击杀无名章鱼", Config.Get("AutoFarmSecretBoss"), function(v)
+		Config.Set("AutoFarmSecretBoss", v, true)
+		if v then
+			warnedSecretEquip = false
+		end
+	end, nil, "AutoFarmSecretBoss"))
+
+	registerBossRow("无名章鱼", UI.CreateButton(targetBossCard, "传送到章鱼寄生体", "传送到海洋隐藏Boss浮标", "传送", function()
+		local root = Services.GetRoot()
+		if root then
+			root.CFrame = BUOY_CF
+			UI.ShowNotification("已传送", "已到达无名章鱼寄生体海洋浮标！", "SUCCESS")
+		end
+	end))
+
+	registerBossRow("无名章鱼", UI.CreateButton(targetBossCard, "传送到渔夫之地", "传送到地下渔夫领域", "传送", function()
+		local root = Services.GetRoot()
+		if root then
+			root.CFrame = CFrame.new(112.5, -330.0, -30.8)
+			UI.ShowNotification("已传送", "已到达地下渔夫之地！", "SUCCESS")
+		end
+	end))
+
+	-- [恩佐] 专属功能（全难度：简单 / 困难 / 噩梦）
+	local ALL_BOSS_DIFFS = { "简单", "困难", "噩梦" }
+
+	registerBossRow("恩佐", UI.CreateToggle(targetBossCard, "自动刷恩佐", "持续召唤并击败恩佐（自动选上方难度）", Config.Get("AutoFarmBoss"), function(v)
+		Config.Set("AutoFarmBoss", v, true)
+		if v and Config.Get("AutoFarmLongDiaohai") == true then
+			Config.Set("AutoFarmLongDiaohai", false)
+		end
+	end, nil, "AutoFarmBoss"))
+
+	registerBossRow("恩佐", UI.CreateDropdown(targetBossCard, "恩佐难度", "选择要刷的恩佐难度（简单/困难/噩梦）", ALL_BOSS_DIFFS, Config.Get("BossDifficulty") or "简单", function(v)
+		Config.Set("BossDifficulty", v, true)
+	end, nil, "BossDifficulty"))
+
+	registerBossRow("恩佐", UI.CreateButton(targetBossCard, "传送到恩佐", "传送到恩佐竞技场", "传送", function()
+		local root = Services.GetRoot()
+		if root then
+			root.CFrame = CFrame.new(-115.3, 9.2, 1349.5)
+			UI.ShowNotification("已传送", "已到达恩佐！", "SUCCESS")
+		end
+	end))
+
+	-- [龙钓海] 专属功能（全难度：简单 / 困难 / 噩梦）
+	registerBossRow("龙钓海", UI.CreateToggle(targetBossCard, "自动刷龙钓海", "持续召唤并击败龙钓海（自动选下方难度）", Config.Get("AutoFarmLongDiaohai"), function(v)
+		Config.Set("AutoFarmLongDiaohai", v, true)
+		if v and Config.Get("AutoFarmBoss") == true then
+			Config.Set("AutoFarmBoss", false)
+		end
+	end, nil, "AutoFarmLongDiaohai"))
+
+	registerBossRow("龙钓海", UI.CreateDropdown(targetBossCard, "龙钓海难度", "选择要刷的龙钓海难度（简单/困难/噩梦）", ALL_BOSS_DIFFS, Config.Get("LongDiaohaiDifficulty") or "简单", function(v)
+		Config.Set("LongDiaohaiDifficulty", v, true)
+	end, nil, "LongDiaohaiDifficulty"))
+
+	registerBossRow("龙钓海", UI.CreateButton(targetBossCard, "传送到龙钓海", "传送到龙钓海竞技场", "传送", function()
+		local root = Services.GetRoot()
+		if root then
+			root.CFrame = CFrame.new(-2884.75, 32.17, 1346.83)
+			UI.ShowNotification("已传送", "已到达龙钓海！", "SUCCESS")
+		end
+	end))
+
+	-- [白虎跑酷] 专属功能（按原顺序）
+	registerBossRow("白虎跑酷", UI.CreateToggle(targetBossCard, "自动使用白虎门票", "可用时自动进白虎跑酷并通关；冷却或无法使用时就在当前岛自动钓鱼", Config.Get("AutoWhiteTigerTicket"), function(v)
 		Config.Set("AutoWhiteTigerTicket", v, true)
 		if v then
 			if Config.Get("AutoWhiteTigerVajraLoop") == true then
@@ -7066,9 +9265,10 @@ function BossAndMinigames.Init(ctx)
 		if type(genv.HW_WhiteTigerParkourSync) == "function" then
 			pcall(genv.HW_WhiteTigerParkourSync, v)
 		end
-	end, nil, "AutoWhiteTigerTicket")
+	end, nil, "AutoWhiteTigerTicket"))
 
-	UI.CreateToggle(allBossCard, "自动使用金刚门票", "高阶优先(T3→T2→T1)自动打怒目金刚并通关；冷却或无票时在当前岛自动钓鱼", Config.Get("AutoVajraTicket"), function(v)
+	-- [怒目金刚] 专属功能（按原顺序：高阶优先 T3→T2→T1）
+	registerBossRow("怒目金刚", UI.CreateToggle(targetBossCard, "自动使用金刚门票", "高阶优先(T3→T2→T1)自动打怒目金刚并通关；冷却或无票时在当前岛自动钓鱼", Config.Get("AutoVajraTicket"), function(v)
 		Config.Set("AutoVajraTicket", v, true)
 		if v then
 			if Config.Get("AutoWhiteTigerVajraLoop") == true then
@@ -7087,115 +9287,44 @@ function BossAndMinigames.Init(ctx)
 		if type(genv.HW_VajraTicketSync) == "function" then
 			pcall(genv.HW_VajraTicketSync, v)
 		end
-	end, nil, "AutoVajraTicket")
+	end, nil, "AutoVajraTicket"))
 
-	local BOSS_TEST_OPTIONS = { "无名章鱼", "恩佐/龙钓海", "白虎跑酷", "怒目金刚" }
-	UI.CreateDropdown(allBossCard, "测试BOSS游戏", "选择要本地测试的BOSS游戏，不消耗任何东西", BOSS_TEST_OPTIONS, Config.Get("BossTestSelection") or "怒目金刚", function(v)
-		Config.Set("BossTestSelection", v, true)
-	end, nil, "BossTestSelection")
-
-	UI.CreateButton(allBossCard, "测试BOSS游戏", "本地测试选中的BOSS游戏，不消耗任何东西，自动开启通关，再点退出", "开始测试", function()
-		local sel = tostring(Config.Get("BossTestSelection") or "怒目金刚")
-		local function stopOthers(keep: string)
-			if keep ~= "无名章鱼" and type(genv.HW_OctoActive) == "function" and genv.HW_OctoActive() and type(genv.HW_OctoStop) == "function" then
-				pcall(genv.HW_OctoStop, "切换测试")
-			end
-			if keep ~= "恩佐/龙钓海" and type(genv.HW_EnzoActive) == "function" and genv.HW_EnzoActive() and type(genv.HW_EnzoStop) == "function" then
-				pcall(genv.HW_EnzoStop, "切换测试")
-			end
-			if keep ~= "白虎跑酷" and type(genv.HW_WhiteTigerParkourActive) == "function" and genv.HW_WhiteTigerParkourActive() and type(genv.HW_WhiteTigerParkourStop) == "function" then
-				pcall(genv.HW_WhiteTigerParkourStop)
-			end
-			if keep ~= "怒目金刚" and type(genv.HW_VajraActive) == "function" and genv.HW_VajraActive() and type(genv.HW_VajraStop) == "function" then
-				pcall(genv.HW_VajraStop)
+	applyTargetBossVisibility = function(selectedBoss: string)
+		local norm = normalizeTargetBoss(selectedBoss)
+		local hdrLbl = targetBossHdr and targetBossHdr:FindFirstChildWhichIsA("TextLabel")
+		if hdrLbl then
+			hdrLbl.Text = norm .. " · 专属功能"
+		end
+		local visibleCount = 0
+		for _, entry in ipairs(bossFeatureRows) do
+			local show = (entry.boss == norm)
+			if entry.row and entry.row.Parent then
+				entry.row:SetAttribute("HWCondHidden", not show)
+				entry.row.Visible = show
+				if show then
+					visibleCount = visibleCount + 1
+				end
 			end
 		end
+		local showCard = (visibleCount > 0)
+		targetBossHdr.Visible = showCard
+		targetBossCard:SetAttribute("HWCondHidden", not showCard)
+		targetBossCard.Visible = showCard
+	end
 
-		stopOthers(sel)
-		if sel == "无名章鱼" then
-			if type(genv.HW_OctoTest) == "function" then
-				task.spawn(genv.HW_OctoTest)
-			else
-				UI.ShowNotification("测试BOSS游戏", "无名章鱼模块尚未就绪。", "WARN", 3)
-			end
-		elseif sel == "恩佐/龙钓海" then
-			if type(genv.HW_EnzoTest) == "function" then
-				task.spawn(genv.HW_EnzoTest, 12)
-			else
-				UI.ShowNotification("测试BOSS游戏", "恩佐模块尚未就绪。", "WARN", 3)
-			end
-		elseif sel == "白虎跑酷" then
-			if type(genv.HW_WhiteTigerParkourTest) == "function" then
-				task.spawn(genv.HW_WhiteTigerParkourTest)
-			else
-				UI.ShowNotification("测试BOSS游戏", "白虎跑酷模块尚未就绪。", "WARN", 3)
-			end
-		else
-			if type(genv.HW_VajraTest) == "function" then
-				task.spawn(genv.HW_VajraTest)
-			else
-				UI.ShowNotification("测试BOSS游戏", "怒目金刚模块尚未就绪。", "WARN", 3)
+	applyTargetBossVisibility(initTargetBoss)
+	Janitor:AddCleanup(Config.RegisterSync("BossTestSelection", function(val)
+		local norm = normalizeTargetBoss(val)
+		if norm ~= val then
+			Config.Set("BossTestSelection", norm, true)
+			if targetBossDropdown and type(targetBossDropdown.Set) == "function" then
+				targetBossDropdown.Set(norm, true)
 			end
 		end
-	end)
-
-	local octoHdr = UI.CreateCategoryHeader(tabBoss, "无名章鱼寄生体(隐藏Boss)")
-	octoHdr.LayoutOrder = 10
-	local octoCard = UI.CreateCardGroup(tabBoss)
-	octoCard.LayoutOrder = 11
-
-	UI.CreateButton(octoCard, "传送到章鱼寄生体", "传送到海洋隐藏Boss浮标", "传送", function()
-		local root = Services.GetRoot()
-		if root then
-			root.CFrame = BUOY_CF
-			UI.ShowNotification("已传送", "已到达无名章鱼寄生体海洋浮标！", "SUCCESS")
+		if applyTargetBossVisibility then
+			applyTargetBossVisibility(norm)
 		end
-	end)
-
-	UI.CreateButton(octoCard, "传送到渔夫之地", "传送到地下渔夫领域", "传送", function()
-		local root = Services.GetRoot()
-		if root then
-			root.CFrame = CFrame.new(112.5, -330.0, -30.8)
-			UI.ShowNotification("已传送", "已到达地下渔夫之地！", "SUCCESS")
-		end
-	end)
-
-	local bossHdr = UI.CreateCategoryHeader(tabBoss, "恩佐 龙钓海")
-	bossHdr.LayoutOrder = 20
-	local bossFarmCard = UI.CreateCardGroup(tabBoss)
-	bossFarmCard.LayoutOrder = 21
-
-	UI.CreateToggle(bossFarmCard, "自动刷Boss(Enzo)", "持续召唤并击败Enzo", Config.Get("AutoFarmBoss"), function(v)
-		Config.Set("AutoFarmBoss", v, true)
-	end, nil, "AutoFarmBoss")
-
-	UI.CreateDropdown(bossFarmCard, "Boss难度", "选择要刷的Boss难度（简单/困难）", { "简单", "困难" }, Config.Get("BossDifficulty"), function(v)
-		Config.Set("BossDifficulty", v, true)
-	end, nil, "BossDifficulty")
-
-	local warnedSecretEquip = false
-	UI.CreateToggle(bossFarmCard, "自动刷隐藏Boss", "自动制作无名鱼饵，召唤并击杀", Config.Get("AutoFarmSecretBoss"), function(v)
-		Config.Set("AutoFarmSecretBoss", v, true)
-		if v then
-			warnedSecretEquip = false
-		end
-	end, nil, "AutoFarmSecretBoss")
-
-	UI.CreateButton(bossFarmCard, "传送到Enzo", "传送到Enzo竞技场", "传送", function()
-		local root = Services.GetRoot()
-		if root then
-			root.CFrame = CFrame.new(-115.3, 9.2, 1349.5)
-			UI.ShowNotification("已传送", "已到达Enzo！", "SUCCESS")
-		end
-	end)
-
-	UI.CreateButton(bossFarmCard, "传送到龙钓海", "传送到龙钓海", "传送", function()
-		local root = Services.GetRoot()
-		if root then
-			root.CFrame = CFrame.new(-2884.75, 32.17, 1346.83)
-			UI.ShowNotification("已传送", "已到达龙钓海！", "SUCCESS")
-		end
-	end)
+	end))
 
 	-- ============================================================
 	-- 2. Quests Tab: Ticket Quests, DumbGuy Auto-Feed & Redeem Entry
@@ -8571,6 +10700,8 @@ function BossAndMinigames.Init(ctx)
 			return Config.Get("AutoAllBossGames") == true
 				or Config.Get("AutoEnzoMinigame") == true
 				or Config.Get("AutoWhiteTigerVajraLoop") == true
+				or Config.Get("AutoFarmBoss") == true
+				or Config.Get("AutoFarmLongDiaohai") == true
 		end
 
 		local function clickMouse(): boolean
@@ -8867,6 +10998,7 @@ function BossAndMinigames.Init(ctx)
 				or Config.Get("AutoBuyBait") == true
 				or Config.Get("AutoGiveFishToDumbGuy") == true
 				or Config.Get("AutoFarmBoss") == true
+				or Config.Get("AutoFarmLongDiaohai") == true
 				or Config.Get("AutoFarmSecretBoss") == true
 			if not anyActive then
 				return
@@ -8975,63 +11107,59 @@ function BossAndMinigames.Init(ctx)
 					end
 				end
 
-				-- AutoFarmBoss
-				if Config.Get("AutoFarmBoss") == true and not bossInFlight and not isHoldingRodOrFishing() and (now - lastBossFarmTime >= 2.0) then
-					lastBossFarmTime = now
-					bossInFlight = true
-					task.spawn(function()
-						pcall(function()
-							local char = Services.GetCharacter()
-							local pd = Services.GetPlayerData()
-							local alreadyHasRod = false
-							if char then
-								local tool = char:FindFirstChildOfClass("Tool")
-								if tool then
-									local n = string.lower(tool.Name)
-									if string.find(n, "rod", 1, true) or string.find(n, "fishing", 1, true) then
-										alreadyHasRod = true
-									end
-								end
+				-- AutoFarmBoss (Enzo) & AutoFarmLongDiaohai (Long Diaohai) — 全难度支持（Normal / Hard / Nightmare）
+				local farmEnzo = (Config.Get("AutoFarmBoss") == true)
+				local farmDragon = (Config.Get("AutoFarmLongDiaohai") == true)
+				if (farmEnzo or farmDragon) and not bossInFlight and not isHoldingRodOrFishing() and (now - lastBossFarmTime >= 2.0) then
+					local targetBossName = farmDragon and "Long Diaohai" or "Enzo"
+					local rawDiff = farmDragon and Config.Get("LongDiaohaiDifficulty") or Config.Get("BossDifficulty")
+					local bossNpcFolder = Workspace and Workspace:FindFirstChild("NPC")
+					local bossGroup = bossNpcFolder and bossNpcFolder:FindFirstChild("Boss")
+					local bossNpc = bossGroup and bossGroup:FindFirstChild(targetBossName)
+					local bossBusy = (bossNpc ~= nil) and (bossNpc:GetAttribute("InFight") == true or bossNpc:GetAttribute("OnCooldown") == true)
+					if not bossBusy then
+						lastBossFarmTime = now
+						bossInFlight = true
+						task.spawn(function()
+							pcall(function()
+								local char = Services.GetCharacter()
+								local pd = Services.GetPlayerData()
+								local alreadyHasRod = (char ~= nil and char:GetAttribute("Type") == "Fishing Rod")
 								if not alreadyHasRod then
-									for _, d in ipairs(char:GetChildren()) do
-										if d:IsA("BasePart") or d:IsA("Model") then
-											local n = string.lower(d.Name)
-											if string.find(n, "rod", 1, true) or string.find(n, "fishing", 1, true) then
-												alreadyHasRod = true
+									local rodSlot = "1"
+									local hotbar = pd and pd:FindFirstChild("Hotbar")
+									if hotbar then
+										for _, slot in ipairs(hotbar:GetChildren()) do
+											local vn = slot:FindFirstChild("ValueName")
+											if vn and vn:IsA("ValueBase") and vn.Value == "Fishing rod" then
+												rodSlot = slot.Name
 												break
 											end
 										end
 									end
-								end
-							end
-							if not alreadyHasRod and pd then
-								local fr = pd:FindFirstChild("FishingRod")
-								if fr and fr:IsA("ValueBase") and tostring(fr.Value) ~= "" then
-									alreadyHasRod = true
-								end
-							end
-							if not alreadyHasRod then
-								local th = Services.GetEvent("ToggleHotbar")
-								if th then
-									pcall(function()
-										th:InvokeServer("1", nil)
-									end)
-								end
-							end
-						end)
-
-						task.wait(0.5)
-						if UI.IsRunning() and Config.Get("AutoFarmBoss") == true then
-							pcall(function()
-								local startEv = Services.GetEvent("StartBossFight")
-								if startEv then
-									local diff = BOSS_DIFFICULTY_MAP[tostring(Config.Get("BossDifficulty"))] or "Normal"
-									startEv:FireServer(Config.Get("SelectedBoss") or "Enzo", diff)
+									local th = Services.GetEvent("ToggleHotbar")
+									if th then
+										pcall(function()
+											th:InvokeServer(rodSlot, nil)
+										end)
+									end
 								end
 							end)
-						end
-						bossInFlight = false
-					end)
+
+							task.wait(0.5)
+							local stillWanted = farmDragon and (Config.Get("AutoFarmLongDiaohai") == true) or (Config.Get("AutoFarmBoss") == true)
+							if UI.IsRunning() and stillWanted then
+								pcall(function()
+									local startEv = Services.GetEvent("StartBossFight")
+									if startEv then
+										local diff = BOSS_DIFFICULTY_MAP[tostring(rawDiff)] or "Normal"
+										startEv:FireServer(targetBossName, diff)
+									end
+								end)
+							end
+							bossInFlight = false
+						end)
+					end
 				end
 
 				-- B05: AutoFarmSecretBoss (only verifiable actions: CraftBait Nameless Bait + buoy teleport + engage fishing when Nameless Bait is equipped)
@@ -9101,17 +11229,17 @@ local Fishing = {
 }
 
 local DEFAULT_COLORS = {
-	Background = Color3.fromRGB(15, 12, 22),
-	BorderSubtle = Color3.fromRGB(45, 33, 66),
-	PurplePrimary = Color3.fromRGB(216, 160, 255),
-	PurpleAccent = Color3.fromRGB(168, 85, 247),
-	PurpleMuted = Color3.fromRGB(147, 112, 196),
-	RowNormal = Color3.fromRGB(20, 16, 30),
-	RowHover = Color3.fromRGB(30, 22, 46),
-	ControlBg = Color3.fromRGB(28, 20, 44),
-	InputBg = Color3.fromRGB(18, 14, 26),
-	TextWhite = Color3.fromRGB(245, 243, 255),
-	TextMuted = Color3.fromRGB(110, 95, 138),
+	Background = Color3.fromRGB(13, 22, 18),
+	BorderSubtle = Color3.fromRGB(48, 70, 58),
+	PurplePrimary = Color3.fromRGB(255, 214, 112),
+	PurpleAccent = Color3.fromRGB(214, 46, 58),
+	PurpleMuted = Color3.fromRGB(210, 174, 118),
+	RowNormal = Color3.fromRGB(18, 30, 24),
+	RowHover = Color3.fromRGB(32, 46, 38),
+	ControlBg = Color3.fromRGB(28, 43, 35),
+	InputBg = Color3.fromRGB(12, 20, 16),
+	TextWhite = Color3.fromRGB(246, 250, 248),
+	TextMuted = Color3.fromRGB(124, 148, 136),
 }
 
 local function normKey(s: any): string
@@ -9136,6 +11264,9 @@ function Fishing.Init(ctx)
 	local FishCatalog = Data.FishCatalog
 	local RunService = Services.Get("RunService")
 	local TweenService = Services.Get("TweenService")
+	local Players = Services.Get("Players")
+	local Workspace = Services.Get("Workspace")
+	local ReplicatedStorage = Services.Get("ReplicatedStorage")
 
 	local tabFishing = Tabs["钓鱼"]
 	local Theme = ctx.Theme or UI.Theme
@@ -9208,6 +11339,202 @@ function Fishing.Init(ctx)
 		end
 	end))
 
+	-- Auto Join Boss Hook Card (LayoutOrder = 25, 26)
+	local ANY_JOIN_PLAYER = "任意允许蹭钩玩家"
+	local joinHdr = UI.CreateCategoryHeader(tabFishing, "自动蹭钩")
+	joinHdr.LayoutOrder = 25
+	local joinCard = UI.CreateCardGroup(tabFishing)
+	joinCard.LayoutOrder = 26
+
+	local joinStatusText = "未开启"
+	local infoJoinStatus: any = nil
+	local joinPlayerDd: any = nil
+
+	local function setJoinStatus(txt: string)
+		if txt ~= joinStatusText then
+			joinStatusText = txt
+			if infoJoinStatus and type(infoJoinStatus.Set) == "function" then
+				pcall(infoJoinStatus.Set, txt)
+			end
+		end
+	end
+
+	local function buildJoinPlayerOptions(): { string }
+		local opts = { ANY_JOIN_PLAYER }
+		local others = {}
+		local lpCur = Services.GetLocalPlayer()
+		if Players then
+			for _, pl in ipairs(Players:GetPlayers()) do
+				if pl ~= lpCur then
+					table.insert(others, pl.Name)
+				end
+			end
+		end
+		table.sort(others)
+		for _, n in ipairs(others) do
+			table.insert(opts, n)
+		end
+		local saved = tostring(Config.Get("JoinHookPlayerTarget") or ANY_JOIN_PLAYER)
+		if saved ~= "" and saved ~= ANY_JOIN_PLAYER then
+			local found = false
+			for _, o in ipairs(opts) do
+				if o == saved then
+					found = true
+					break
+				end
+			end
+			if not found then
+				table.insert(opts, saved)
+			end
+		end
+		return opts
+	end
+
+	local friendCache: { [number]: boolean } = {}
+	local function isFriendCached(plr: any): boolean
+		local lpCur = Services.GetLocalPlayer()
+		if not lpCur or not plr then
+			return false
+		end
+		local uid = plr.UserId
+		if friendCache[uid] ~= nil then
+			return friendCache[uid]
+		end
+		local ok, res = pcall(function()
+			return lpCur:IsFriendsWith(uid)
+		end)
+		local isFr = (ok and res == true)
+		friendCache[uid] = isFr
+		return isFr
+	end
+
+	local function getPlayerAllowJoin(plr: any): (boolean, string)
+		if not plr or not ReplicatedStorage then
+			return false, "未知"
+		end
+		local dataFolder = ReplicatedStorage:FindFirstChild("Data")
+		local pd = dataFolder and dataFolder:FindFirstChild(tostring(plr.UserId))
+		local setting = pd and pd:FindFirstChild("Setting")
+		local aj = setting and setting:FindFirstChild("AllowJoinBoss")
+		local val = (aj and aj:IsA("ValueBase")) and tostring(aj.Value or "") or ""
+		if val == "Nobody" then
+			return false, "Nobody"
+		elseif val == "Friends" then
+			if isFriendCached(plr) then
+				return true, "Friends"
+			end
+			return false, "FriendsOnly"
+		end
+		return true, (val ~= "" and val or "Everyone")
+	end
+
+	local function findPlayerByName(name: string): any
+		if not Players or name == "" then
+			return nil
+		end
+		return Players:FindFirstChild(name)
+	end
+
+	local function refreshJoinPlayerOptions()
+		if joinPlayerDd and type(joinPlayerDd.SetOptions) == "function" then
+			pcall(joinPlayerDd.SetOptions, buildJoinPlayerOptions())
+		end
+	end
+
+	local joinInFlight = false
+	local activeJoinFishId: string? = nil
+	local activeJoinOwnerName: string? = nil
+	local activeJoinFishDisplay: string? = nil
+	local joinReturnCF: any = nil
+	local joinEndClearAt = 0
+	local joinAttemptCooldown: { [string]: number } = {}
+	local lastPowerWarnAt = 0
+	local lastPowerWarnText = ""
+
+	UI.CreateToggle(joinCard, "自动蹭钩", "目标钓到Boss鱼时自动过去蹭钩（开启时暂停普通抛竿）", Config.Get("AutoJoinHook"), function(v)
+		Config.Set("AutoJoinHook", v, true)
+		if v == true then
+			refreshJoinPlayerOptions()
+			setJoinStatus("监听中...")
+		else
+			Shared.AutoJoinHookFighting = false
+			Shared.AutoJoinHookBusy = false
+			activeJoinFishId = nil
+			activeJoinOwnerName = nil
+			activeJoinFishDisplay = nil
+			joinReturnCF = nil
+			setJoinStatus("未开启")
+		end
+	end, nil, "AutoJoinHook")
+
+	local initJoinTarget = tostring(Config.Get("JoinHookPlayerTarget") or ANY_JOIN_PLAYER)
+	if initJoinTarget == "" then
+		initJoinTarget = ANY_JOIN_PLAYER
+	end
+	joinPlayerDd = UI.CreateDropdown(joinCard, "蹭钩目标玩家", "选任意允许蹭钩玩家，或只蹭指定玩家的Boss鱼", buildJoinPlayerOptions(), initJoinTarget, function(v)
+		Config.Set("JoinHookPlayerTarget", v, true)
+	end, nil, "JoinHookPlayerTarget")
+
+	infoJoinStatus = UI.CreateInfo(joinCard, "蹭钩状态", Config.Get("AutoJoinHook") == true and "监听中..." or "未开启")
+
+	Janitor:AddCleanup(Config.RegisterSync("AutoJoinHook", function(v)
+		if v == true then
+			refreshJoinPlayerOptions()
+			setJoinStatus("监听中...")
+		else
+			Shared.AutoJoinHookFighting = false
+			Shared.AutoJoinHookBusy = false
+			activeJoinFishId = nil
+			activeJoinOwnerName = nil
+			activeJoinFishDisplay = nil
+			joinReturnCF = nil
+			setJoinStatus("未开启")
+		end
+	end))
+
+	if Players then
+		Janitor:AddConnection(Players.PlayerAdded:Connect(function()
+			task.delay(0.5, function()
+				if UI.IsRunning() then
+					refreshJoinPlayerOptions()
+				end
+			end)
+		end))
+		Janitor:AddConnection(Players.PlayerRemoving:Connect(function(pl)
+			if pl then
+				friendCache[pl.UserId] = nil
+			end
+			task.defer(function()
+				if UI.IsRunning() then
+					refreshJoinPlayerOptions()
+				end
+			end)
+		end))
+	end
+
+	local powerWarnEv = Services.GetEvent("PowerWarning")
+	if powerWarnEv then
+		Janitor:AddConnection(powerWarnEv.OnClientEvent:Connect(function(reqPower)
+			if not UI.IsRunning() then
+				return
+			end
+			if joinInFlight or Config.Get("AutoJoinHook") == true then
+				lastPowerWarnAt = tick()
+				lastPowerWarnText = tostring(reqPower or "?")
+				task.defer(function()
+					pcall(function()
+						local pg = Services.GetPlayerGui()
+						local mg = pg and pg:FindFirstChild("MainGui")
+						local pw = mg and mg:FindFirstChild("PowerWarn")
+						if pw and pw:IsA("GuiObject") then
+							pw.Visible = false
+						end
+					end)
+				end)
+			end
+		end))
+	end
+
 	-- Economy & Sell Card (LayoutOrder = 60, 61)
 	local sellHdr = UI.CreateCategoryHeader(tabFishing, "经济与出售")
 	sellHdr.LayoutOrder = 60
@@ -9276,6 +11603,98 @@ function Fishing.Init(ctx)
 
 	local sellInFlight = false
 	local lastSellTime = 0
+	local lastX2SellTime = 0
+	local notifiedNoCrystal = false
+	local notifiedAllFavX2 = false
+
+	local function getInventoryUsage(pData): (number, number)
+		if not pData then
+			return 0, 0
+		end
+		local limitNode = pData:FindFirstChild("InventoryLimit")
+		if not limitNode or not limitNode:IsA("ValueBase") then
+			return 0, 0
+		end
+		local limitVal = tonumber(limitNode.Value) or 0
+		local invCount = 0
+		local invFolder = pData:FindFirstChild("Inventory")
+		if invFolder then
+			invCount = invCount + #invFolder:GetChildren()
+		end
+		local hotbarFolder = pData:FindFirstChild("Hotbar")
+		if hotbarFolder then
+			for _, item in ipairs(hotbarFolder:GetChildren()) do
+				local qty = item:FindFirstChild("Quantity")
+				if qty and qty:IsA("ValueBase") then
+					invCount = invCount + (tonumber(qty.Value) or 1)
+				else
+					invCount = invCount + 1
+				end
+			end
+		end
+		return invCount, limitVal
+	end
+
+	local function isFishEntryFavorited(item: any): boolean
+		local favValue = item:FindFirstChild("Favorite")
+		if favValue and favValue:IsA("ValueBase") and favValue.Value == true then
+			return true
+		end
+		local lowerName = string.lower(tostring(item.Name or ""))
+		if string.match(lowerName, "favorite%s*$") ~= nil or string.find(lowerName, "|%s*favorite") ~= nil then
+			return true
+		end
+		return false
+	end
+
+	local function countSellableFish(pData): number
+		if not pData then
+			return 0
+		end
+		local count = 0
+		local invFolder = pData:FindFirstChild("Inventory")
+		if invFolder then
+			for _, item in ipairs(invFolder:GetChildren()) do
+				if not isFishEntryFavorited(item) then
+					count = count + 1
+				end
+			end
+		end
+		local hotbarFolder = pData:FindFirstChild("Hotbar")
+		if hotbarFolder then
+			for _, slot in ipairs(hotbarFolder:GetChildren()) do
+				local slotNum = tonumber(slot.Name)
+				if slotNum and slotNum >= 4 then
+					local vn = slot:FindFirstChild("ValueName")
+					local qty = slot:FindFirstChild("Quantity")
+					local valName = (vn and vn:IsA("ValueBase")) and tostring(vn.Value or "") or ""
+					local q = (qty and qty:IsA("ValueBase")) and (tonumber(qty.Value) or 0) or 0
+					if valName ~= "" and q > 0 and not isFishEntryFavorited(slot) then
+						count = count + q
+					end
+				end
+			end
+		end
+		return count
+	end
+
+	local function dismissSellDialogueTemporarily()
+		task.spawn(function()
+			local deadline = tick() + 1.5
+			while tick() < deadline and UI.IsRunning() do
+				pcall(function()
+					local pg = Services.GetPlayerGui()
+					local mg = pg and pg:FindFirstChild("MainGui")
+					local menu = mg and mg:FindFirstChild("Menu")
+					local dlg = menu and menu:FindFirstChild("Dialogue")
+					if dlg and dlg:IsA("GuiObject") and dlg.Visible then
+						dlg.Visible = false
+					end
+				end)
+				task.wait(0.08)
+			end
+		end)
+	end
 
 	local function protectedSellAll(now: number)
 		if sellInFlight then
@@ -9308,9 +11727,101 @@ function Fishing.Init(ctx)
 		end
 	end
 
+	local function protectedSellAllX2(now: number)
+		if sellInFlight then
+			return
+		end
+		local pData = Services.GetPlayerData()
+		if not pData then
+			return
+		end
+		local chooseEv = Services.GetEvent("ChooseDialogueOption")
+		if not chooseEv then
+			return
+		end
+		local crystalNode = pData:FindFirstChild("Crystal")
+		local crystals = (crystalNode and crystalNode:IsA("ValueBase")) and (tonumber(crystalNode.Value) or 0) or 0
+		if crystals < 100 then
+			lastX2SellTime = now + 9.0
+			if not notifiedNoCrystal then
+				notifiedNoCrystal = true
+				UI.ShowNotification("x2 商人出售", string.format("水晶不足（当前 %d / 需 100），跳过双倍出售", crystals), "WARN", 4)
+			end
+			return
+		end
+		notifiedNoCrystal = false
+
+		sellInFlight = true
+		lastX2SellTime = now
+		lastSellTime = now
+
+		local okSweep, newlyRaw = pcall(runProtectSweep, true)
+		local newlyFavorited = (okSweep and type(newlyRaw) == "number") and newlyRaw or 0
+
+		local function executeX2()
+			if not UI.IsRunning() then
+				sellInFlight = false
+				return
+			end
+			local pdNow = Services.GetPlayerData()
+			if not pdNow then
+				sellInFlight = false
+				return
+			end
+			local sellable = countSellableFish(pdNow)
+			if sellable <= 0 then
+				if not notifiedAllFavX2 then
+					notifiedAllFavX2 = true
+					UI.ShowNotification("x2 商人出售", "背包已满但全是已收藏鱼，已跳过（不会浪费水晶）", "WARN", 4)
+				end
+				lastX2SellTime = tick() + 9.0
+				sellInFlight = false
+				return
+			end
+			notifiedAllFavX2 = false
+			local cNode = pdNow:FindFirstChild("Crystal")
+			local cNow = (cNode and cNode:IsA("ValueBase")) and (tonumber(cNode.Value) or 0) or 0
+			if cNow < 100 then
+				sellInFlight = false
+				return
+			end
+			dismissSellDialogueTemporarily()
+			local okFire = pcall(function()
+				chooseEv:FireServer("SellFish", 1, "SellAllX2", nil)
+			end)
+			if okFire then
+				UI.ShowNotification("x2 商人出售", string.format("背包已满，已双倍出售 %d 条未收藏鱼（消耗 100 水晶）", sellable), "SUCCESS", 4)
+			end
+			task.delay(1.0, function()
+				sellInFlight = false
+			end)
+		end
+
+		if newlyFavorited > 0 then
+			task.delay(0.35, executeX2)
+		else
+			executeX2()
+		end
+	end
+
 	UI.CreateToggle(sellCard, "自动卖鱼", "定期出售背包中的所有鱼", Config.Get("AutoSell"), function(v)
 		Config.Set("AutoSell", v, true)
+		if v == true and Config.Get("AutoSellX2WhenFull") == true then
+			Config.Set("AutoSellX2WhenFull", false, true)
+		end
 	end, nil, "AutoSell")
+
+	UI.CreateToggle(sellCard, "满包自动卖给x2商人", "背包满时花100水晶双倍卖未收藏鱼（自动关闭普通卖鱼）", Config.Get("AutoSellX2WhenFull"), function(v)
+		Config.Set("AutoSellX2WhenFull", v, true)
+		if v == true then
+			notifiedNoCrystal = false
+			notifiedAllFavX2 = false
+			if Config.Get("AutoSell") == true then
+				Config.Set("AutoSell", false, true)
+				UI.ShowNotification("x2 商人出售", "已自动关闭普通自动卖鱼，避免未满包提前单倍卖出", "INFO", 3)
+			end
+		end
+	end, nil, "AutoSellX2WhenFull")
 
 	UI.CreateSlider(sellCard, "出售间隔", "出售鱼的频率", 10, 300, Config.Get("SellInterval"), false, "秒", function(v)
 		Config.Set("SellInterval", v, true)
@@ -9851,6 +12362,341 @@ function Fishing.Init(ctx)
 		end))
 	end
 
+	-- Auto Join Boss Hook Engine
+	local function findBossFishOwner(fish: any, lpCur: any): any
+		local contrib = fish:FindFirstChild("PlayerContribution")
+		if contrib and Players then
+			for _, ch in ipairs(contrib:GetChildren()) do
+				local pl = Players:FindFirstChild(ch.Name)
+				if pl and pl ~= lpCur then
+					return pl
+				end
+			end
+		end
+		if Players then
+			for _, pl in ipairs(Players:GetPlayers()) do
+				if pl ~= lpCur and pl:GetAttribute("FishID") == fish.Name then
+					return pl
+				end
+			end
+		end
+		return nil
+	end
+
+	local function findJoinableBossFish(now: number): (any, any, any, string?)
+		local lpCur = Services.GetLocalPlayer()
+		local fishesFolder = Workspace and Workspace:FindFirstChild("Fishes")
+		if not lpCur or not fishesFolder then
+			return nil, nil, nil, nil
+		end
+		local targetName = tostring(Config.Get("JoinHookPlayerTarget") or ANY_JOIN_PLAYER)
+		if targetName == "" then
+			targetName = ANY_JOIN_PLAYER
+		end
+		local skipReason: string? = nil
+
+		for _, fish in ipairs(fishesFolder:GetChildren()) do
+			if fish:GetAttribute("Boss") == true and fish:GetAttribute("HumanBoss") ~= true then
+				local buoy = fish:FindFirstChild("Buoy")
+				if buoy and buoy:IsA("BasePart") then
+					local contrib = fish:FindFirstChild("PlayerContribution")
+					local alreadyJoined = contrib and contrib:FindFirstChild(lpCur.Name) ~= nil
+					local cdUntil = joinAttemptCooldown[fish.Name] or 0
+					if not alreadyJoined and now >= cdUntil then
+						local ownerPlr = findBossFishOwner(fish, lpCur)
+						if ownerPlr then
+							local nameMatches = (targetName == ANY_JOIN_PLAYER) or (ownerPlr.Name == targetName)
+							if nameMatches then
+								local canJoin, reason = getPlayerAllowJoin(ownerPlr)
+								if canJoin then
+									local oChar = ownerPlr.Character
+									local oRoot = oChar and oChar:FindFirstChild("HumanoidRootPart")
+									if oRoot then
+										return fish, ownerPlr, buoy, nil
+									end
+								elseif targetName ~= ANY_JOIN_PLAYER then
+									if reason == "Nobody" then
+										skipReason = "目标 " .. ownerPlr.Name .. " 已关闭蹭钩"
+									elseif reason == "FriendsOnly" then
+										skipReason = "目标 " .. ownerPlr.Name .. " 仅限好友蹭钩"
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+		return nil, nil, nil, skipReason
+	end
+
+	local function computeIdleJoinStatus(): string
+		local targetName = tostring(Config.Get("JoinHookPlayerTarget") or ANY_JOIN_PLAYER)
+		if targetName == "" or targetName == ANY_JOIN_PLAYER then
+			local lpCur = Services.GetLocalPlayer()
+			local cnt = 0
+			if Players then
+				for _, pl in ipairs(Players:GetPlayers()) do
+					if pl ~= lpCur then
+						local okJoin = getPlayerAllowJoin(pl)
+						if okJoin then
+							cnt = cnt + 1
+						end
+					end
+				end
+			end
+			return string.format("待命中（服内 %d 人可蹭钩）", cnt)
+		end
+		local pl = findPlayerByName(targetName)
+		if not pl then
+			return "等待 " .. targetName .. "（不在本服）"
+		end
+		local okJoin, reason = getPlayerAllowJoin(pl)
+		if not okJoin then
+			if reason == "Nobody" then
+				return targetName .. " 已关闭蹭钩"
+			elseif reason == "FriendsOnly" then
+				return targetName .. " 仅限好友蹭钩"
+			end
+		end
+		return "监听 " .. targetName .. "（允许蹭钩）"
+	end
+
+	local function tryJoinBossFish(fish: any, ownerPlr: any, buoy: any)
+		if joinInFlight then
+			return
+		end
+		joinInFlight = true
+		Shared.AutoJoinHookBusy = true
+
+		task.spawn(function()
+			local okRun = pcall(function()
+				local lpCur = Services.GetLocalPlayer()
+				local char = Services.GetCharacter()
+				local root = Services.GetRoot()
+				local pData = Services.GetPlayerData()
+				if not (lpCur and char and root and UI.IsRunning() and Config.Get("AutoJoinHook") == true) then
+					return
+				end
+
+				local fishId = fish.Name
+				local rawFishName = tostring(fish:GetAttribute("FishName") or "Boss鱼")
+				local dispFishName = EN_TO_CN_FISH[rawFishName] or rawFishName
+				setJoinStatus("正在蹭钩：" .. dispFishName .. " (" .. ownerPlr.Name .. ")")
+
+				-- Step 1: Equip Fishing Rod if not already holding it
+				if char:GetAttribute("Type") ~= "Fishing Rod" then
+					local th = Services.GetEvent("ToggleHotbar")
+					if th then
+						local rodSlot = "1"
+						local hotbar = pData and pData:FindFirstChild("Hotbar")
+						if hotbar then
+							for _, slot in ipairs(hotbar:GetChildren()) do
+								local vn = slot:FindFirstChild("ValueName")
+								if vn and vn:IsA("ValueBase") and vn.Value == "Fishing rod" then
+									rodSlot = slot.Name
+									break
+								end
+							end
+						end
+						pcall(function()
+							th:InvokeServer(rodSlot)
+						end)
+						task.wait(0.22)
+					end
+				end
+
+				if not (UI.IsRunning() and Config.Get("AutoJoinHook") == true and fish.Parent and buoy.Parent) then
+					return
+				end
+				char = Services.GetCharacter()
+				root = Services.GetRoot()
+				local oChar = ownerPlr.Character
+				local oRoot = oChar and oChar:FindFirstChild("HumanoidRootPart")
+				if not (char and root and oRoot) then
+					joinAttemptCooldown[fishId] = tick() + 4.0
+					return
+				end
+
+				-- Step 2: Save return spot & teleport facing the Boss fish Buoy
+				if not joinReturnCF then
+					joinReturnCF = root.CFrame
+				end
+				local standPos = oRoot.Position + Vector3.new(0, 0.5, 0)
+				local lookPos = Vector3.new(buoy.Position.X, standPos.Y, buoy.Position.Z)
+				if (lookPos - standPos).Magnitude >= 0.25 then
+					root.CFrame = CFrame.lookAt(standPos, lookPos)
+				else
+					root.CFrame = oRoot.CFrame + Vector3.new(0, 0.5, 0)
+				end
+
+				task.wait(0.18)
+				if not (UI.IsRunning() and Config.Get("AutoJoinHook") == true and fish.Parent) then
+					return
+				end
+
+				-- Step 3: Cast into the Buoy to join the Boss fight
+				local fishEv = Services.GetEvent("Fishing")
+				if not fishEv then
+					return
+				end
+				local fireAt = tick()
+				pcall(function()
+					fishEv:FireServer(root.CFrame)
+				end)
+
+				-- Step 4: Verify join outcome
+				local joined = false
+				local powerBlocked = false
+				local waitDeadline = tick() + 1.4
+				while tick() < waitDeadline and UI.IsRunning() and Config.Get("AutoJoinHook") == true do
+					if lastPowerWarnAt >= (fireAt - 0.05) then
+						powerBlocked = true
+						break
+					end
+					if lpCur:GetAttribute("FishID") == fishId then
+						joined = true
+						break
+					end
+					if not fish.Parent then
+						break
+					end
+					task.wait(0.1)
+				end
+
+				if joined then
+					activeJoinFishId = fishId
+					activeJoinOwnerName = ownerPlr.Name
+					activeJoinFishDisplay = dispFishName
+					joinEndClearAt = 0
+					Shared.AutoJoinHookFighting = true
+					setJoinStatus("已蹭钩：" .. dispFishName .. " (" .. ownerPlr.Name .. ")")
+					UI.ShowNotification("自动蹭钩", string.format("已蹭到 %s 的 %s", ownerPlr.Name, dispFishName), "SUCCESS", 3)
+				elseif powerBlocked then
+					joinAttemptCooldown[fishId] = tick() + 30.0
+					setJoinStatus("战力不足，需 " .. lastPowerWarnText .. " 力量（已跳过）")
+					if joinReturnCF and root and root.Parent then
+						root.CFrame = joinReturnCF
+						joinReturnCF = nil
+					end
+				else
+					joinAttemptCooldown[fishId] = tick() + 3.5
+					if joinReturnCF and root and root.Parent and lpCur:GetAttribute("FishID") == nil and char:GetAttribute("Minigame") ~= true then
+						root.CFrame = joinReturnCF
+						joinReturnCF = nil
+					end
+				end
+			end)
+			if not okRun then
+				-- fail-safe unlock
+			end
+			joinInFlight = false
+			Shared.AutoJoinHookBusy = false
+		end)
+	end
+
+	local lastJoinPollTime = 0
+	local function stepAutoJoinHook(now: number, isMinigame: boolean, isFishing: boolean, inTrialArea: boolean, pData: any, root: any)
+		if Config.Get("AutoJoinHook") ~= true then
+			return
+		end
+		if (now - lastJoinPollTime) < 0.25 then
+			return
+		end
+		lastJoinPollTime = now
+
+		local lpCur = Services.GetLocalPlayer()
+		local curFishId = lpCur and lpCur:GetAttribute("FishID") or nil
+
+		-- Track active joined Boss fight completion
+		if activeJoinFishId then
+			local fishesFolder = Workspace and Workspace:FindFirstChild("Fishes")
+			local stillAlive = fishesFolder and fishesFolder:FindFirstChild(activeJoinFishId) ~= nil
+			if (curFishId == activeJoinFishId) or (isMinigame and stillAlive) then
+				joinEndClearAt = 0
+				setJoinStatus("已蹭钩：" .. tostring(activeJoinFishDisplay or "Boss鱼") .. " (" .. tostring(activeJoinOwnerName or "") .. ")")
+				return
+			else
+				if joinEndClearAt == 0 then
+					joinEndClearAt = now + 0.8
+					return
+				elseif now < joinEndClearAt then
+					return
+				end
+				activeJoinFishId = nil
+				activeJoinOwnerName = nil
+				activeJoinFishDisplay = nil
+				joinEndClearAt = 0
+				Shared.AutoJoinHookFighting = false
+				-- Return to saved spot if no other joinable boss is waiting right now
+				local nextFish = findJoinableBossFish(now)
+				if not nextFish and joinReturnCF and root and root.Parent then
+					pcall(function()
+						root.CFrame = joinReturnCF
+					end)
+					joinReturnCF = nil
+				end
+			end
+		end
+
+		if joinInFlight or isMinigame or isFishing or inTrialArea or curFishId ~= nil then
+			return
+		end
+
+		-- Don't attempt join when bag is full (let AutoSellX2WhenFull / AutoSell clear first)
+		if pData then
+			local invCount, limitVal = getInventoryUsage(pData)
+			if limitVal > 0 and invCount >= limitVal then
+				setJoinStatus("背包已满，等待卖鱼后继续蹭钩")
+				return
+			end
+		end
+
+		local fish, ownerPlr, buoy, skipReason = findJoinableBossFish(now)
+		if fish and ownerPlr and buoy then
+			tryJoinBossFish(fish, ownerPlr, buoy)
+		elseif skipReason then
+			setJoinStatus(skipReason)
+		else
+			-- Keep recent power warning visible briefly before returning to idle text
+			if (now - lastPowerWarnAt) > 5.0 then
+				setJoinStatus(computeIdleJoinStatus())
+			end
+		end
+	end
+
+	-- Instant hook-join trigger when a new Boss fish spawns in Workspace.Fishes
+	local function bindFishesFolderWatcher(fishesFolder: any)
+		if not fishesFolder then
+			return
+		end
+		Janitor:AddConnection(fishesFolder.ChildAdded:Connect(function(child)
+			if not UI.IsRunning() or Config.Get("AutoJoinHook") ~= true then
+				return
+			end
+			task.delay(0.35, function()
+				if not (UI.IsRunning() and Config.Get("AutoJoinHook") == true and child and child.Parent) then
+					return
+				end
+				if child:GetAttribute("Boss") == true and child:GetAttribute("HumanBoss") ~= true then
+					lastJoinPollTime = 0
+				end
+			end)
+		end))
+	end
+	if Workspace then
+		local existingFishes = Workspace:FindFirstChild("Fishes")
+		if existingFishes then
+			bindFishesFolderWatcher(existingFishes)
+		else
+			Janitor:AddConnection(Workspace.ChildAdded:Connect(function(ch)
+				if ch and ch.Name == "Fishes" then
+					bindFishesFolderWatcher(ch)
+				end
+			end))
+		end
+	end
+
 	-- Main Fishing Heartbeat Loop
 	local lastCastTime = 0
 	local lastEquipTime = 0
@@ -9955,7 +12801,8 @@ function Fishing.Init(ctx)
 					local castDelay = tonumber(Config.Get("CastDelay")) or 1.0
 					local lpCur = Services.GetLocalPlayer()
 					local inTrialArea = (lpCur ~= nil and lpCur:GetAttribute("InTrial") == true) or (root.Position.Y > 1900)
-					local wantAutoCast = (Config.Get("AutoCast") == true) or fallbackFishing
+					local joinHookOn = (Config.Get("AutoJoinHook") == true)
+					local wantAutoCast = ((Config.Get("AutoCast") == true) and not joinHookOn) or fallbackFishing
 					if wantAutoCast and not inTrialArea and not isCD and not isSwimming and (now - lastCastTime >= castDelay) then
 						if fallbackFishing and char:GetAttribute("Type") ~= "Fishing Rod" then
 							if (now - lastFallbackEquipTime) >= 2.0 then
@@ -9984,26 +12831,12 @@ function Fishing.Init(ctx)
 						end
 						local canCast = true
 						if pData and pData:FindFirstChild("InventoryLimit") then
-							local invCount = 0
-							local invFolder = pData:FindFirstChild("Inventory")
-							if invFolder then
-								invCount = invCount + #invFolder:GetChildren()
-							end
-							local hotbarFolder = pData:FindFirstChild("Hotbar")
-							if hotbarFolder then
-								for _, item in ipairs(hotbarFolder:GetChildren()) do
-									local qty = item:FindFirstChild("Quantity")
-									if qty and qty:IsA("ValueBase") then
-										invCount = invCount + (tonumber(qty.Value) or 1)
-									else
-										invCount = invCount + 1
-									end
-								end
-							end
-							local limitVal = tonumber(pData.InventoryLimit.Value) or 999999
-							if invCount >= limitVal then
+							local invCount, limitVal = getInventoryUsage(pData)
+							if limitVal > 0 and invCount >= limitVal then
 								canCast = false
-								if Config.Get("AutoSell") == true and (now - lastSellTime >= 5.0) then
+								if Config.Get("AutoSellX2WhenFull") == true and (now - lastX2SellTime >= 6.0) then
+									protectedSellAllX2(now)
+								elseif Config.Get("AutoSell") == true and (now - lastSellTime >= 5.0) then
 									protectedSellAll(now)
 								end
 							end
@@ -10019,6 +12852,21 @@ function Fishing.Init(ctx)
 							end
 						end
 					end
+				end
+
+				-- Full-bag AutoSellX2WhenFull (works even if AutoCast is OFF or AutoJoinHook is ON)
+				if Config.Get("AutoSellX2WhenFull") == true and not isMinigame and pData and (now - lastX2SellTime >= 6.0) then
+					local invCountX2, limitValX2 = getInventoryUsage(pData)
+					if limitValX2 > 0 and invCountX2 >= limitValX2 then
+						protectedSellAllX2(now)
+					end
+				end
+
+				-- Auto Join Boss Hook step
+				if Config.Get("AutoJoinHook") == true then
+					local lpJ = Services.GetLocalPlayer()
+					local inTrialJ = (lpJ ~= nil and lpJ:GetAttribute("InTrial") == true) or (root.Position.Y > 1900)
+					stepAutoJoinHook(now, isMinigame, isFishing, inTrialJ, pData, root)
 				end
 
 				-- B08: Single unified periodic AutoSell path (protected)
@@ -10053,6 +12901,8 @@ function Fishing.Init(ctx)
 
 	Janitor:AddCleanup(function()
 		Shared.FishCard = nil
+		Shared.AutoJoinHookFighting = nil
+		Shared.AutoJoinHookBusy = nil
 	end)
 end
 
@@ -10298,6 +13148,9 @@ local function localSetValue(snapshot, obj, newValue)
 	if type(obj.Value) ~= type(newValue) then
 		return
 	end
+	if obj.Value == newValue then
+		return
+	end
 	if snapshot[obj] == nil then
 		snapshot[obj] = obj.Value
 	end
@@ -10316,29 +13169,36 @@ local function setupShopOwned(ctx, state)
 		local me = Services.GetPlayerData()
 		local gp = me and me:FindFirstChild("Gamepass")
 		if not gp then
-			return
+			return 0
 		end
+		local changed = 0
 		for _, v in ipairs(gp:GetChildren()) do
 			if v:IsA("BoolValue") then
 				if on then
-					if state.shopOrig[v.Name] == nil then
-						state.shopOrig[v.Name] = v.Value
-					end
 					if v.Value ~= true then
+						if state.shopOrig[v.Name] == nil then
+							state.shopOrig[v.Name] = v.Value
+						end
 						pcall(function()
 							v.Value = true
 						end)
+						changed = changed + 1
 					end
 				else
 					local orig = state.shopOrig[v.Name]
-					if orig ~= nil and v.Value ~= orig then
-						pcall(function()
-							v.Value = orig
-						end)
+					if orig ~= nil then
+						if v.Value ~= orig then
+							pcall(function()
+								v.Value = orig
+							end)
+							changed = changed + 1
+						end
+						state.shopOrig[v.Name] = nil
 					end
 				end
 			end
 		end
+		return changed
 	end
 
 	local function bindShopEvents()
@@ -10620,13 +13480,18 @@ local function setupTitles(ctx, state, notify)
 					f:SetAttribute("HWLocalCreated", true)
 					f.Parent = pt
 				end
+				local isLocalTitleFolder = (f:GetAttribute("HWLocalCreated") == true)
 				local o = f:FindFirstChild("Owned")
 				if not o then
 					o = Instance.new("BoolValue")
 					o.Name = "Owned"
 					o.Parent = f
 				end
-				localSetValue(state.snapshot, o, true)
+				if isLocalTitleFolder then
+					o.Value = true
+				else
+					localSetValue(state.snapshot, o, true)
+				end
 				if not f:FindFirstChild("Equip") then
 					local e = Instance.new("BoolValue")
 					e.Name = "Equip"
@@ -11505,7 +14370,7 @@ local function createApplyAndClear(ctx, state, applyShopOwned, applyLocalTitles,
 		local bait = me:FindFirstChild("Bait")
 		if bait then
 			for _, c in ipairs(bait:GetChildren()) do
-				if c:IsA("NumberValue") or c:IsA("IntValue") then
+				if (c:IsA("NumberValue") or c:IsA("IntValue")) and c.Value < 999 then
 					localSetValue(state.snapshot, c, 999)
 				end
 			end
@@ -11515,7 +14380,7 @@ local function createApplyAndClear(ctx, state, applyShopOwned, applyLocalTitles,
 			for _, k in ipairs(skills:GetChildren()) do
 				localSetValue(state.snapshot, k:FindFirstChild("Owned"), true)
 				local boost = k:FindFirstChild("Boost")
-				if boost and type(boost.Value) == "number" then
+				if boost and type(boost.Value) == "number" and boost.Value < 50 then
 					localSetValue(state.snapshot, boost, 50)
 				end
 			end
@@ -11546,7 +14411,17 @@ local function createApplyAndClear(ctx, state, applyShopOwned, applyLocalTitles,
 		if chars then
 			for _, c in ipairs(chars:GetChildren()) do
 				localSetValue(state.snapshot, c:FindFirstChild("Owned"), true)
-				localSetValue(state.snapshot, c:FindFirstChild("Level"), "5")
+				local lvl = c:FindFirstChild("Level")
+				if lvl and lvl:IsA("ValueBase") then
+					local curLv = tonumber(lvl.Value) or 0
+					if curLv < 5 then
+						if type(lvl.Value) == "string" then
+							localSetValue(state.snapshot, lvl, "5")
+						elseif type(lvl.Value) == "number" then
+							localSetValue(state.snapshot, lvl, 5)
+						end
+					end
+				end
 			end
 		end
 		local charSkins = me:FindFirstChild("CharSkin")
@@ -11568,7 +14443,7 @@ local function createApplyAndClear(ctx, state, applyShopOwned, applyLocalTitles,
 		local items = me:FindFirstChild("Items")
 		if items then
 			for _, it in ipairs(items:GetChildren()) do
-				if it:IsA("NumberValue") or it:IsA("IntValue") then
+				if (it:IsA("NumberValue") or it:IsA("IntValue")) and it.Value < 999 then
 					localSetValue(state.snapshot, it, 999)
 				end
 			end
@@ -11576,7 +14451,7 @@ local function createApplyAndClear(ctx, state, applyShopOwned, applyLocalTitles,
 		local gpCopy = me:FindFirstChild("GamepassCopy")
 		if gpCopy then
 			for _, gpItem in ipairs(gpCopy:GetChildren()) do
-				if gpItem:IsA("NumberValue") or gpItem:IsA("IntValue") then
+				if (gpItem:IsA("NumberValue") or gpItem:IsA("IntValue")) and gpItem.Value < 999 then
 					localSetValue(state.snapshot, gpItem, 999)
 				end
 			end
@@ -11598,134 +14473,12 @@ local function createApplyAndClear(ctx, state, applyShopOwned, applyLocalTitles,
 		return true
 	end
 
-	local function resetDefaults(me)
-		local bait = me:FindFirstChild("Bait")
-		if bait then
-			for _, c in ipairs(bait:GetChildren()) do
-				if c:IsA("NumberValue") or c:IsA("IntValue") then
-					c.Value = 0
-				end
-			end
-		end
-		local skills = me:FindFirstChild("Skill")
-		if skills then
-			for _, k in ipairs(skills:GetChildren()) do
-				local owned = k:FindFirstChild("Owned")
-				if owned then
-					owned.Value = false
-				end
-				local boost = k:FindFirstChild("Boost")
-				if boost and type(boost.Value) == "number" then
-					boost.Value = 0
-				end
-			end
-		end
-		local rods = me:FindFirstChild("FishingRodInventory")
-		if rods then
-			for _, r in ipairs(rods:GetChildren()) do
-				local owned = r:FindFirstChild("Owned")
-				if owned then
-					owned.Value = (r.Name == "Wooden Rod")
-				end
-			end
-		end
-		local skins = me:FindFirstChild("RodSkin")
-		if skins then
-			for _, s in ipairs(skins:GetChildren()) do
-				if s:IsA("ValueBase") and type(s.Value) == "boolean" then
-					s.Value = false
-				end
-			end
-		end
-		local skinCount = me:FindFirstChild("RodSkinCount")
-		if skinCount then
-			for _, s in ipairs(skinCount:GetChildren()) do
-				if s:IsA("ValueBase") and type(s.Value) == "number" then
-					s.Value = 0
-				end
-			end
-		end
-		local chars = me:FindFirstChild("PlayerCharacter")
-		if chars then
-			for _, c in ipairs(chars:GetChildren()) do
-				local owned = c:FindFirstChild("Owned")
-				if owned then
-					owned.Value = false
-				end
-				local level = c:FindFirstChild("Level")
-				if level and type(level.Value) == "string" then
-					level.Value = "1"
-				end
-				local skin = c:FindFirstChild("Skin")
-				if skin and skin:IsA("StringValue") then
-					skin.Value = ""
-				end
-			end
-		end
-		local charSkins = me:FindFirstChild("CharSkin")
-		if charSkins then
-			for _, s in ipairs(charSkins:GetChildren()) do
-				if s:IsA("ValueBase") and type(s.Value) == "boolean" then
-					s.Value = false
-				end
-			end
-		end
-		local charSkinCount = me:FindFirstChild("CharSkinCount")
-		if charSkinCount then
-			for _, s in ipairs(charSkinCount:GetChildren()) do
-				if s:IsA("ValueBase") and type(s.Value) == "number" then
-					s.Value = 0
-				end
-			end
-		end
-		local items = me:FindFirstChild("Items")
-		if items then
-			for _, it in ipairs(items:GetChildren()) do
-				if it:IsA("NumberValue") or it:IsA("IntValue") then
-					it.Value = 0
-				end
-			end
-		end
-		local gpCopy = me:FindFirstChild("GamepassCopy")
-		if gpCopy then
-			for _, gpItem in ipairs(gpCopy:GetChildren()) do
-				if gpItem:IsA("NumberValue") or gpItem:IsA("IntValue") then
-					gpItem.Value = 0
-				end
-			end
-		end
-	end
-
 	local function clearLocalItems()
 		local me = Services.GetPlayerData()
-		local mode = "none"
-		if next(state.snapshot) ~= nil then
-			mode = "snapshot"
-			for obj, oldValue in pairs(state.snapshot) do
-				pcall(function()
-					if obj and obj.Parent then
-						obj.Value = oldValue
-					end
-				end)
-			end
-			state.snapshot = {}
-		elseif me then
-			mode = "defaults"
-			resetDefaults(me)
-		end
+		local cleanedAny = false
 
-		if me then
-			local orbs = me:FindFirstChild("Orb")
-			if orbs then
-				for _, o in ipairs(orbs:GetChildren()) do
-					if o:GetAttribute("HWLocalCreated") == true then
-						o:Destroy()
-					end
-				end
-			end
-		end
-		state.createdOrbs = {}
-		pcall(clearLocalTitles)
+		-- Step 1: Stop visual/skin/title overlays BEFORE restoring value snapshots
+		-- so mirror backups never overwrite restored real player data.
 		pcall(clearLocalCharSkins)
 		if genv.HW_RodSkin and type(genv.HW_RodSkin.Stop) == "function" then
 			pcall(genv.HW_RodSkin.Stop)
@@ -11734,6 +14487,7 @@ local function createApplyAndClear(ctx, state, applyShopOwned, applyLocalTitles,
 
 		local cs = genv.__charSkin
 		if cs then
+			cleanedAny = true
 			pcall(function()
 				if cs.conn then
 					cs.conn:Disconnect()
@@ -11754,6 +14508,7 @@ local function createApplyAndClear(ctx, state, applyShopOwned, applyLocalTitles,
 		end
 		local rc = genv.__rodCosmetic
 		if rc then
+			cleanedAny = true
 			pcall(function()
 				if rc.track then
 					rc.track:Stop()
@@ -11765,12 +14520,73 @@ local function createApplyAndClear(ctx, state, applyShopOwned, applyLocalTitles,
 			genv.__rodCosmetic = nil
 		end
 
-		if mode == "none" then
-			notify("本地物品", "没找到玩家数据，无法清理。", "WARN", 4)
-		else
+		-- Check if any HWLocalCreated titles exist before clearing them
+		if me then
+			local pt = me:FindFirstChild("Title")
+			if pt then
+				for _, f in ipairs(pt:GetChildren()) do
+					if f:GetAttribute("HWLocalCreated") == true then
+						cleanedAny = true
+						break
+					end
+				end
+			end
+		end
+		pcall(clearLocalTitles)
+
+		-- Step 2: Destroy ONLY locally created orbs (never touch real owned orbs)
+		if me then
+			local orbs = me:FindFirstChild("Orb")
+			if orbs then
+				for _, o in ipairs(orbs:GetChildren()) do
+					if o:GetAttribute("HWLocalCreated") == true then
+						cleanedAny = true
+						pcall(function()
+							o:Destroy()
+						end)
+					end
+				end
+			end
+		end
+		table.clear(state.createdOrbs)
+
+		-- Step 3: Restore ONLY values recorded in snapshot (NEVER reset unrecorded real items)
+		local restoredValues = 0
+		for obj, oldValue in pairs(state.snapshot) do
+			local okRestore = pcall(function()
+				if obj and obj.Parent and obj:IsA("ValueBase") then
+					obj.Value = oldValue
+					restoredValues = restoredValues + 1
+				end
+			end)
+			if not okRestore then
+				-- ignore dead references
+			end
+			state.snapshot[obj] = nil
+		end
+		if restoredValues > 0 then
+			cleanedAny = true
+		end
+
+		-- Step 4: Restore locally flipped ShopShowOwned gamepass flags
+		local shopChanged = 0
+		if Config.Get("ShopShowOwned") == true or next(state.shopOrig) ~= nil then
 			Config.Set("ShopShowOwned", false)
-			applyShopOwned(false)
-			notify("本地物品", "已清理全物品", "SUCCESS", 4)
+			local okShop, sc = pcall(applyShopOwned, false)
+			if okShop and type(sc) == "number" then
+				shopChanged = sc
+			end
+			if shopChanged > 0 then
+				cleanedAny = true
+			end
+		end
+
+		if not me then
+			notify("本地物品", "没找到玩家数据，无法清理。", "WARN", 4)
+		elseif cleanedAny then
+			notify("本地物品", "已清理本地修改，保留原本拥有的物品", "SUCCESS", 4)
+		else
+			notify("本地物品", "没有需要清理的本地修改（已保留原有物品）", "INFO", 4)
 		end
 	end
 
@@ -11816,11 +14632,11 @@ local function buildSkinGallery(ctx, page)
 			local on = (n == skinName)
 			local stroke = cell:FindFirstChildOfClass("UIStroke")
 			if stroke then
-				stroke.Color = on and Color3.fromRGB(178, 120, 255) or Color3.fromRGB(70, 70, 96)
+				stroke.Color = on and Colors.BorderPurple or Colors.BorderSubtle
 				stroke.Thickness = on and 2.5 or 1
 			end
 			pcall(function()
-				cell.BackgroundColor3 = on and Color3.fromRGB(58, 40, 92) or Colors.ControlBg
+				cell.BackgroundColor3 = on and Colors.PurpleDark or Colors.ControlBg
 			end)
 		end
 	end
@@ -11934,7 +14750,7 @@ local function buildSkinGallery(ctx, page)
 		cc.CornerRadius = UDim.new(0, 5)
 		cc.Parent = cell
 		local st = Instance.new("UIStroke")
-		st.Color = Color3.fromRGB(70, 70, 96)
+		st.Color = Colors.BorderSubtle
 		st.Thickness = 1
 		st.Parent = cell
 
@@ -12294,11 +15110,11 @@ local function buildCharSkinGallery(ctx, page)
 			local on = (n == skinName)
 			local stroke = cell:FindFirstChildOfClass("UIStroke")
 			if stroke then
-				stroke.Color = on and Color3.fromRGB(178, 120, 255) or Color3.fromRGB(70, 70, 96)
+				stroke.Color = on and Colors.BorderPurple or Colors.BorderSubtle
 				stroke.Thickness = on and 2.5 or 1
 			end
 			pcall(function()
-				cell.BackgroundColor3 = on and Color3.fromRGB(58, 40, 92) or Colors.ControlBg
+				cell.BackgroundColor3 = on and Colors.PurpleDark or Colors.ControlBg
 			end)
 		end
 	end
@@ -12385,7 +15201,7 @@ local function buildCharSkinGallery(ctx, page)
 		cc.CornerRadius = UDim.new(0, 5)
 		cc.Parent = cell
 		local st = Instance.new("UIStroke")
-		st.Color = Color3.fromRGB(70, 70, 96)
+		st.Color = Colors.BorderSubtle
 		st.Thickness = 1
 		st.Parent = cell
 
@@ -12600,10 +15416,26 @@ function LocalItems.Init(ctx)
 		end
 	end
 
+	if type(genv.HW_LocalItemsSnapshot) ~= "table" then
+		genv.HW_LocalItemsSnapshot = {}
+	else
+		for obj in pairs(genv.HW_LocalItemsSnapshot) do
+			local okAlive, alive = pcall(function()
+				return typeof(obj) == "Instance" and obj.Parent ~= nil
+			end)
+			if not okAlive or not alive then
+				genv.HW_LocalItemsSnapshot[obj] = nil
+			end
+		end
+	end
+	if type(genv.HW_LocalShopOrig) ~= "table" then
+		genv.HW_LocalShopOrig = {}
+	end
+
 	local state = {
-		snapshot = {},
+		snapshot = genv.HW_LocalItemsSnapshot,
 		createdOrbs = {},
-		shopOrig = {},
+		shopOrig = genv.HW_LocalShopOrig,
 		shopBound = false,
 	}
 
@@ -19156,9 +21988,9 @@ function SmartCombo.Init(ctx)
 	local tabFishing = Tabs["钓鱼"]
 	local Theme = ctx.Theme or UI.Theme
 	local Colors = Theme and Theme.Colors or {
-		ControlBg = Color3.fromRGB(28, 20, 44),
-		PurplePrimary = Color3.fromRGB(216, 160, 255),
-		TextMuted = Color3.fromRGB(110, 95, 138),
+		ControlBg = Color3.fromRGB(28, 43, 35),
+		PurplePrimary = Color3.fromRGB(255, 214, 112),
+		TextMuted = Color3.fromRGB(124, 148, 136),
 	}
 
 	local comboState = {
@@ -20319,19 +23151,19 @@ local SAVE_DEBOUNCE = 0.8
 local TEXT_PROPS = { "ContentText", "Text", "Value" }
 
 local DEFAULT_COLORS = {
-	BorderPurple = Color3.fromRGB(168, 85, 247),
-	BorderSubtle = Color3.fromRGB(45, 33, 66),
-	PurplePrimary = Color3.fromRGB(216, 160, 255),
-	PurpleAccent = Color3.fromRGB(168, 85, 247),
-	PurpleMuted = Color3.fromRGB(147, 112, 196),
-	PurpleDark = Color3.fromRGB(72, 45, 107),
-	RowNormal = Color3.fromRGB(20, 16, 30),
-	RowHover = Color3.fromRGB(30, 22, 46),
-	ControlBg = Color3.fromRGB(28, 20, 44),
-	InputBg = Color3.fromRGB(18, 14, 26),
-	TextWhite = Color3.fromRGB(245, 243, 255),
-	TextMuted = Color3.fromRGB(110, 95, 138),
-	AccentRed = Color3.fromRGB(248, 113, 113),
+	BorderPurple = Color3.fromRGB(232, 186, 82),
+	BorderSubtle = Color3.fromRGB(48, 70, 58),
+	PurplePrimary = Color3.fromRGB(255, 214, 112),
+	PurpleAccent = Color3.fromRGB(214, 46, 58),
+	PurpleMuted = Color3.fromRGB(210, 174, 118),
+	PurpleDark = Color3.fromRGB(118, 24, 34),
+	RowNormal = Color3.fromRGB(18, 30, 24),
+	RowHover = Color3.fromRGB(32, 46, 38),
+	ControlBg = Color3.fromRGB(28, 43, 35),
+	InputBg = Color3.fromRGB(12, 20, 16),
+	TextWhite = Color3.fromRGB(246, 250, 248),
+	TextMuted = Color3.fromRGB(124, 148, 136),
+	AccentRed = Color3.fromRGB(242, 82, 92),
 }
 
 local function countTrue(tbl: any): number
@@ -21778,14 +24610,14 @@ local VisualsAndESP = {
 }
 
 local DEFAULT_COLORS = {
-	PurplePrimary = Color3.fromRGB(216, 160, 255),
-	PurpleAccent = Color3.fromRGB(168, 85, 247),
-	TextWhite = Color3.fromRGB(245, 243, 255),
-	AccentGreen = Color3.fromRGB(52, 211, 153),
-	AccentRed = Color3.fromRGB(248, 113, 113),
-	AccentOrange = Color3.fromRGB(251, 146, 60),
-	AccentYellow = Color3.fromRGB(250, 204, 21),
-	AccentBlue = Color3.fromRGB(96, 165, 250),
+	PurplePrimary = Color3.fromRGB(255, 214, 112),
+	PurpleAccent = Color3.fromRGB(214, 46, 58),
+	TextWhite = Color3.fromRGB(246, 250, 248),
+	AccentGreen = Color3.fromRGB(46, 204, 128),
+	AccentRed = Color3.fromRGB(242, 82, 92),
+	AccentOrange = Color3.fromRGB(248, 152, 64),
+	AccentYellow = Color3.fromRGB(255, 216, 84),
+	AccentBlue = Color3.fromRGB(118, 198, 255),
 }
 
 local CHAT_WATCHERS = {
